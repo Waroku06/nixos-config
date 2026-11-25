@@ -32,6 +32,7 @@
       inputs.codex-cli-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
       pkgs.claude-code
       inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.gemini-cli
+      inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.opencode2
     ];
   };
 }

@@ -2,7 +2,7 @@
   den.aspects.gui = {
     includes = with den.ful.gui; [
       plasma
-      rikka
+      # rikka
     ];
     nixos = {
       services.xserver.enable = true;
