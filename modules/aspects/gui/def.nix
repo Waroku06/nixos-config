@@ -1,6 +1,7 @@
 { den, ... }: {
   den.aspects.gui = {
     includes = with den.ful.gui; [
+      xp
       plasma
       # rikka
     ];

@@ -1,0 +1,54 @@
+--- a/dlls/ntdll/path.c
++++ b/dlls/ntdll/path.c
+@@ -158,4 +158,38 @@
+ }
+
++/* XP's shell keeps one RECYCLER per drive. Use the prefix for Z:'s bin
++ * when Z: is the host's root, while keeping the original Z: paths in INFO2. */
++static NTSTATUS win4wine_redirect_recycler( UNICODE_STRING *path, WCHAR **file_part )
++{
++    static const WCHAR from[] = L"\\??\\Z:\\RECYCLER";
++    static const WCHAR target[] = L"\\??\\C:\\xp\\win4wine-z";
++    UNICODE_STRING variable = RTL_CONSTANT_STRING( L"WIN4WINE_Z_RECYCLE" );
++    WCHAR flag[2], *old = path->Buffer, *replacement;
++    UNICODE_STRING value = {0, sizeof(flag), flag};
++    ULONG len = path->Length + sizeof(target) - 6 * sizeof(WCHAR);
++    UINT from_chars = ARRAY_SIZE(from) - 1, target_chars = ARRAY_SIZE(target) - 1;
++
++    if (path->Length < from_chars * sizeof(WCHAR) || wcsnicmp( old, from, from_chars ) ||
++        (old[from_chars] && old[from_chars] != '\\') ||
++        RtlQueryEnvironmentVariable_U( NULL, &variable, &value ) || value.Length != sizeof(WCHAR) || flag[0] != '1')
++        return STATUS_SUCCESS;
++
++    if (len > MAXWORD || !(replacement = RtlAllocateHeap( GetProcessHeap(), 0, len )))
++    {
++        RtlFreeUnicodeString( path );
++        if (file_part) *file_part = NULL;
++        return len > MAXWORD ? STATUS_OBJECT_NAME_INVALID : STATUS_NO_MEMORY;
++    }
++
++    memcpy( replacement, target, target_chars * sizeof(WCHAR) );
++    wcscpy( replacement + target_chars, old + 6 );
++    if (file_part && *file_part) *file_part = replacement + target_chars + (*file_part - old) - 6;
++    RtlFreeUnicodeString( path );
++    path->Buffer = replacement;
++    path->MaximumLength = len;
++    path->Length = len - sizeof(WCHAR);
++    return STATUS_SUCCESS;
++}
++
+ /**************************************************************************
+  *                 RtlDosPathNameToNtPathName_U_WithStatus    [NTDLL.@]
+@@ -207,5 +241,5 @@
+             else *file_part = NULL;
+         }
+-        return STATUS_SUCCESS;
++        return win4wine_redirect_recycler( ntpath, file_part );
+     }
+
+@@ -285,4 +319,5 @@
+
+     /* FIXME: cd filling */
++    nts = win4wine_redirect_recycler( ntpath, file_part );
+
+ out:

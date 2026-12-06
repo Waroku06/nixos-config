@@ -1,0 +1,20 @@
+--- a/src/win4wine.c
++++ b/src/win4wine.c
+@@ -1882,0 +1883,7 @@
++static bool
++is_xp_dimmed_screen(struct view *view)
++{
++	struct win4wine_view *data = data_of(view);
++	return data && !strcmp(data->wclass, "DimmedWindowClass");
++}
++
+@@ -1885,0 +1893,3 @@
++	if (w.ipc && is_xp_dimmed_screen(view)) {
++		return NULL;
++	}
+@@ -1980 +1990,4 @@
+-		return !data->no_activation && !(xsurface->fullscreen && xsurface->above);
++		/* The XP dialog can map before Xwayland delivers the background's
++		 * fullscreen and above state. Its class identifies it immediately. */
++		return !is_xp_dimmed_screen(view) && !data->no_activation
++			&& !(xsurface->fullscreen && xsurface->above);

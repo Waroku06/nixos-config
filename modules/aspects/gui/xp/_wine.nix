@@ -1,0 +1,66 @@
+{
+  fetchFromGitHub,
+  gitMinimal,
+  lib,
+  python3,
+  wineWow64Packages,
+  win4wineSrc,
+}:
+let
+  wine = wineWow64Packages.minimal.override {
+    wineRelease = "stable";
+    gettextSupport = true;
+    fontconfigSupport = true;
+    alsaSupport = true;
+    pulseaudioSupport = true;
+    openglSupport = true;
+    tlsSupport = true;
+    dbusSupport = true;
+    cupsSupport = true;
+    udevSupport = true;
+    x11Support = true;
+    xineramaSupport = true;
+  };
+in
+wine.overrideAttrs (old: {
+  pname = "win4wine-wine";
+  version = "11.0";
+  src = fetchFromGitHub {
+    owner = "wine-mirror";
+    repo = "wine";
+    # wine/upstream.env in Win4Wine v0.17.0
+    rev = "db11d0fe6a169c457e23d007e20404643d067aa8";
+    hash = "sha256-3jJ2paulqgMLyLR8g5bxwJuuusAMZSrnw+X+nFhYt+c=";
+  };
+  patches = [ ];
+  nativeBuildInputs = old.nativeBuildInputs ++ [
+    gitMinimal
+    python3
+  ];
+  postPatch = ''
+    python3 ${win4wineSrc}/wine/patch-state.py "$PWD" ${win4wineSrc}/wine/patches --apply
+    patch -p1 < ${./wine-z-recycle.patch}
+  '';
+  configureFlags =
+    old.configureFlags
+    ++ [
+      "--disable-tests"
+      "--without-wayland"
+    ]
+    ++ map (n: "--disable-d3dx9_${toString n}") (lib.range 24 43)
+    ++ map (n: "--disable-d3dx10_${toString n}") (lib.range 33 43)
+    ++ map (n: "--disable-d3dcompiler_${toString n}") (
+      lib.range 33 42
+      ++ [
+        46
+        47
+      ]
+    );
+  postInstall = ''
+    # Keep Wine's themed controls separate from the copies XP loads.
+    for arch in i386 x86_64; do
+      dir="$out/lib/wine/$arch-windows"
+      cp -p "$dir/comctl32_v6.dll" "$dir/win4wine-controls.dll"
+    done
+  '';
+})
