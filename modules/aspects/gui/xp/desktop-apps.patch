@@ -1,0 +1,202 @@
+--- a/bridge-wm/wm.c
++++ b/bridge-wm/wm.c
+@@ -49,6 +49,7 @@
+ #define XK_Super_R 0xffec
+ #define XK_a 0x61
+ #define XK_l 0x6c
++#define XK_v 0x76
+ #define XK_z 0x7a
+ #define XK_0 0x30
+ #define XK_9 0x39
+@@ -72,20 +73,14 @@
+     {XK_Left, 0x25}, {XK_Up, 0x26}, {XK_Right, 0x27}, {XK_Down, 0x28},
+ };
+ 
+-/* The keyboard's volume keys (XF86AudioRaiseVolume, XF86AudioLowerVolume,
+- * XF86AudioMute) change the default sink, as XP's set its master volume,
+- * through PipeWire (wpctl) or PulseAudio (pactl) like xptray's volume flyout. */
+-#define VOLUME_STEP "3"
+-#define VOLUME_TOP "97" /* 100 - VOLUME_STEP */
+-static const struct { uint32_t keysym; const char *script; } volume_keys[] = {
+-    {0x1008ff13, "if command -v wpctl >/dev/null; then wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ " VOLUME_STEP "%+; "
+-                 "else v=$(pactl get-sink-volume @DEFAULT_SINK@ | awk '/Volume/{gsub(\"%\",\"\",$5); print $5; exit}'); "
+-                 "if [ \"${v:-0}\" -ge " VOLUME_TOP " ]; then pactl set-sink-volume @DEFAULT_SINK@ 100%; "
+-                 "else pactl set-sink-volume @DEFAULT_SINK@ +" VOLUME_STEP "%; fi; fi"},
+-    {0x1008ff11, "if command -v wpctl >/dev/null; then wpctl set-volume @DEFAULT_AUDIO_SINK@ " VOLUME_STEP "%-; "
+-                 "else pactl set-sink-volume @DEFAULT_SINK@ -" VOLUME_STEP "%; fi"},
+-    {0x1008ff12, "if command -v wpctl >/dev/null; then wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; "
+-                 "else pactl set-sink-mute @DEFAULT_SINK@ toggle; fi"},
++/* Hardware keys shared by the X11 WM and the labwc keybindings. */
++static const struct { uint32_t keysym; const char *script; } media_keys[] = {
++    {0x1008ff13, "win4wine volume up"},   /* XF86AudioRaiseVolume */
++    {0x1008ff11, "win4wine volume down"}, /* XF86AudioLowerVolume */
++    {0x1008ff12, "win4wine volume mute"}, /* XF86AudioMute */
++    {0x1008ff02, "win4wine brightness +5%"}, /* XF86MonBrightnessUp */
++    {0x1008ff03, "win4wine brightness 5%-"}, /* XF86MonBrightnessDown */
++    {0xff61, "win4wine screenshot"},         /* Print */
+ };
+ 
+ enum kind { KIND_NORMAL, KIND_POPUP, KIND_PROXY, KIND_DESKTOP, KIND_DOCK };
+@@ -192,8 +186,9 @@
+ static xcb_keycode_t tab_code, escape_code, f4_code, l_code;
+ static xcb_keycode_t alt_codes[32], super_codes[2];
+ static int alt_count, super_count;
+-static struct { xcb_keycode_t code; const char *script; } volume_codes[ARRAY_SIZE(volume_keys)];
+-static int volume_count;
++static struct { xcb_keycode_t code; const char *script; } media_codes[ARRAY_SIZE(media_keys)];
++static int media_count;
++static xcb_keycode_t clipboard_code;
+ 
+ static int shell_keys;
+ static int shell_combo_active, shell_combo[64], shell_combo_count, shell_combo_locks;
+@@ -598,10 +593,10 @@
+     return 0;
+ }
+ 
+-static const char *volume_script(xcb_keycode_t code)
++static const char *media_script(xcb_keycode_t code)
+ {
+-    for (int i = 0; i < volume_count; i++)
+-        if (volume_codes[i].code == code) return volume_codes[i].script;
++    for (int i = 0; i < media_count; i++)
++        if (media_codes[i].code == code) return media_codes[i].script;
+     return NULL;
+ }
+ 
+@@ -2288,13 +2283,13 @@
+     }
+ }
+ 
+-/* Run a volume key's command; held keys repeat it. */
+-static void volume_key(const char *script)
++/* Run a media key's command; held keys repeat it. */
++static void media_key(const char *script)
+ {
+     pid_t pid = fork();
+     if (pid < 0)
+     {
+-        printf("volume key: %s\n", strerror(errno));
++        printf("media key: %s\n", strerror(errno));
+         fflush(stdout);
+         return;
+     }
+@@ -3395,8 +3390,11 @@
+     case XCB_KEY_RELEASE:
+     {
+         xcb_key_press_event_t *e = (void *)ev;
+-        const char *script = type == XCB_KEY_PRESS ? volume_script(e->detail) : NULL;
+-        if (script) volume_key(script);
++        const char *script = type == XCB_KEY_PRESS ? media_script(e->detail) : NULL;
++        if (script) media_key(script);
++        else if (type == XCB_KEY_PRESS && e->detail == clipboard_code &&
++                 (e->state & (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1)) == (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1))
++            media_key("win4wine clipboard");
+         else if (shell_combo_active)
+         {
+             /* The WM holds the keyboard until the Windows key is released;
+@@ -3687,6 +3685,7 @@
+     escape_code = keysym_to_keycode(XK_Escape);
+     f4_code = keysym_to_keycode(XK_F4);
+     l_code = keysym_to_keycode(XK_l);
++    clipboard_code = keysym_to_keycode(XK_v);
+     {
+         xcb_get_modifier_mapping_reply_t *r = REPLY(get_modifier_mapping, xcb_get_modifier_mapping(conn));
+         if (r)
+@@ -3711,6 +3710,8 @@
+                             XCB_MOD_MASK_1 | locks[i]);
+         grab_key(f4_code, XCB_MOD_MASK_1 | locks[i], XCB_GRAB_MODE_ASYNC);
+         if (l_code) grab_key(l_code, XCB_MOD_MASK_4 | locks[i], XCB_GRAB_MODE_SYNC);
++        if (clipboard_code) grab_key(clipboard_code, XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1 | locks[i],
++                                     XCB_GRAB_MODE_ASYNC);
+     }
+     /* The Windows key with XP's hotkeys (Win+R, Win+E, ...) and Ctrl+Esc
+      * belong to the shell even while a native client has the keyboard; see shell_key. */
+@@ -3722,12 +3723,12 @@
+     for (int i = 0; i < super_count; i++) grab_key(super_codes[i], XCB_MOD_MASK_ANY, XCB_GRAB_MODE_SYNC);
+     for (size_t i = 0; i < ARRAY_SIZE(locks); i++)
+         grab_key(escape_code, XCB_MOD_MASK_CONTROL | locks[i], XCB_GRAB_MODE_SYNC);
+-    for (size_t i = 0; i < ARRAY_SIZE(volume_keys); i++)
++    for (size_t i = 0; i < ARRAY_SIZE(media_keys); i++)
+     {
+-        xcb_keycode_t code = keysym_to_keycode(volume_keys[i].keysym);
++        xcb_keycode_t code = keysym_to_keycode(media_keys[i].keysym);
+         if (!code) continue;
+-        volume_codes[volume_count].code = code;
+-        volume_codes[volume_count++].script = volume_keys[i].script;
++        media_codes[media_count].code = code;
++        media_codes[media_count++].script = media_keys[i].script;
+         grab_key(code, XCB_MOD_MASK_ANY, XCB_GRAB_MODE_ASYNC);
+     }
+     /* The work area before any client asks for it */
+--- a/session/supervisor.py
++++ b/session/supervisor.py
+@@ -750,6 +750,8 @@
+             self.start_wm()
+             self.wait_wm()
+             self.check_wm('at its start')
++            if shutil.which('picom'):
++                self.spawn(['picom', '--config', '/dev/null', '--backend', 'xrender'], 'picom')
+         if self.cursor_theme and shutil.which('xsetroot') and not self.compositor:
+             # The WM's root cursor comes from the core cursor font; xsetroot takes the theme's.
+             subprocess.run(['xsetroot', '-cursor_name', 'left_ptr'], env=self.env, check=False)
+--- a/wayland/labwc/rc.xml
++++ b/wayland/labwc/rc.xml
+@@ -28,6 +28,8 @@
+   <keyboard>
+     <keybind key="A-F4"><action name="Close" /></keybind>
+     <keybind key="Print"><action name="Execute" command="win4wine screenshot" /></keybind>
++    <keybind key="XF86MonBrightnessUp"><action name="Execute" command="win4wine brightness +5%" /></keybind>
++    <keybind key="XF86MonBrightnessDown"><action name="Execute" command="win4wine brightness 5%-" /></keybind>
+   </keyboard>
+   <mouse>
+     <default />
+--- a/bridge-wm/proxy.c
++++ b/bridge-wm/proxy.c
+@@ -24,6 +24,7 @@
+     ATOM relaunch[3]; /* RelaunchCommand, RelaunchIconResource, RelaunchDisplayNameResource */
+ };
+ static struct client clients[MAX_CLIENTS];
++#define FRAME_CLIENT_COLOR RGB(1, 2, 3)
+ /* WM_TIMER of a frame whose caption is painted again after an activation change. */
+ #define CAPTION_REPAINT_TIMER 0x574e
+ static HWND previous[MAX_CLIENTS];
+@@ -184,6 +185,18 @@
+ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+ {
+     unsigned long xid = (unsigned long)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
++    /* Keep native clients' alpha pixels over the desktop and other windows.
++     * The XP proxy only needs to paint its caption and borders. */
++    if (msg == WM_ERASEBKGND && (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED))
++    {
++        RECT client;
++        GetClientRect(hwnd, &client);
++        HDC dc = (HDC)wp;
++        COLORREF previous = SetDCBrushColor(dc, FRAME_CLIENT_COLOR);
++        FillRect(dc, &client, GetStockObject(DC_BRUSH));
++        SetDCBrushColor(dc, previous);
++        return 1;
++    }
+     if (msg == WM_APP + 0x574 && lp == 0x57344931) return icon_readback(hwnd, wp);
+     if (msg == WM_NCCREATE)
+     {
+@@ -990,16 +1003,18 @@
+             if (!c) continue;
+             if (!c->xid)
+             {
++                DWORD frame_style = wm_follows_frames ? WS_EX_LAYERED : 0;
+                 c->xid = xid;
+                 /* As an XP dialog: owned by its owner's frame, so without a
+                  * taskbar button, and with only a close button. */
+                 if (owner_frame)
+-                    c->hwnd = CreateWindowExW(0, L"Win4WineProxy", title, WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
++                    c->hwnd = CreateWindowExW(frame_style, L"Win4WineProxy", title, WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+                         -32000, -32000, 1, 1, owner_frame->hwnd, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
+                 else
+-                    c->hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"Win4WineProxy", title, WS_OVERLAPPEDWINDOW,
++                    c->hwnd = CreateWindowExW(frame_style | WS_EX_APPWINDOW, L"Win4WineProxy", title, WS_OVERLAPPEDWINDOW,
+                         -32000, -32000, 1, 1, NULL, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
+                 if (!c->hwnd) { c->xid = 0; continue; }
++                if (frame_style) SetLayeredWindowAttributes(c->hwnd, FRAME_CLIENT_COLOR, 255, LWA_COLORKEY);
+                 client_app_id(c);
+                 /* before the taskbar sees the window: Windows 7's keeps the icon of an
+                  * application's first window for its button */

@@ -35,6 +35,25 @@
     };
     homeManager =
       { pkgs, ... }:
+      let
+        system = pkgs.stdenv.hostPlatform.system;
+        prism = inputs.prismlauncher.packages.${system}.prismlauncher.override {
+          # Minecraft 自带的 SDL 在运行时加载 libxkbcommon。
+          additionalLibs = [ inputs.prismlauncher.inputs.nixpkgs.legacyPackages.${system}.libxkbcommon ];
+        };
+        prismWithXpWayland = pkgs.symlinkJoin {
+          name = "prismlauncher-xp-wayland";
+          paths = [ prism ];
+          nativeBuildInputs = [ pkgs.makeWrapper ];
+          postBuild = ''
+            wrapProgram "$out/bin/prismlauncher" --run '
+              if [[ "''${XDG_CURRENT_DESKTOP:-}" == XP-Shell && "''${XDG_SESSION_TYPE:-}" == wayland && -n "''${WAYLAND_DISPLAY:-}" ]]; then
+                export SDL_VIDEO_DRIVER="''${SDL_VIDEO_DRIVER:-wayland}"
+              fi
+            '
+          '';
+        };
+      in
       {
         home.packages = with pkgs; [
           wineWow64Packages.unstable
@@ -43,7 +62,7 @@
           vulkan-validation-layers
           vulkan-tools
           javaPackages.compiler.openjdk25 # java25，运行 Minecraft 用
-          inputs.prismlauncher.packages.${pkgs.stdenv.hostPlatform.system}.prismlauncher
+          prismWithXpWayland
         ];
       };
   };

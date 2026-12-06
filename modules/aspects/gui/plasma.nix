@@ -17,12 +17,15 @@ in
     nixos.environment.sessionVariables.NIXOS_OZONE_WL = "1";
 
     homeManager =
-      { config, ... }:
+      { config, pkgs, ... }:
       let
         profileBin = "${config.home.profileDirectory}/bin";
       in
       {
         imports = [ inputs.plasma-manager.homeModules.plasma-manager ];
+
+        xdg.dataFile."kglobalaccel/org.flameshot.Flameshot.desktop".source =
+          "${pkgs.flameshot}/share/applications/org.flameshot.Flameshot.desktop";
 
         programs.plasma = {
           enable = true;
@@ -30,6 +33,18 @@ in
           shortcuts = {
             "services/kitty.desktop"._launch = "Ctrl+Alt+T";
             "services/org.kde.konsole.desktop"._launch = [ ];
+            "services/org.flameshot.Flameshot.desktop".Capture = [
+              "Print"
+              "Meta+Shift+S"
+            ];
+            "services/org.kde.spectacle.desktop" = {
+              _launch = [ ];
+              FullScreenScreenShot = [ ];
+              CurrentMonitorScreenShot = [ ];
+              ActiveWindowScreenShot = [ ];
+              RectangularRegionScreenShot = [ ];
+              WindowUnderCursorScreenShot = [ ];
+            };
             kwin = {
               Expose = "Ctrl+F9";
               ExposeAll = [

@@ -22,7 +22,10 @@ in
     in
     {
       environment.systemPackages = [ win4wine ] ++ win4wine.desktopTools;
-      i18n.extraLocales = [ "zh_CN.UTF-8/UTF-8" ];
+      i18n.extraLocales = [
+        "zh_CN.UTF-8/UTF-8"
+        "ja_JP.UTF-8/UTF-8"
+      ];
       services.xserver = {
         enable = true;
         exportConfiguration = true;
@@ -46,6 +49,28 @@ in
         defaultSession = lib.mkForce null;
       };
       services.displayManager.plasma-login-manager.enable = lib.mkForce false;
+      xdg.portal = {
+        extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+        wlr = {
+          enable = true;
+          settings.screencast = {
+            chooser_type = "simple";
+            chooser_cmd = "${pkgs.slurp}/bin/slurp -f 'Monitor: %o' -or";
+          };
+        };
+        config = {
+          xp-shell = {
+            default = [ "gtk" ];
+            "org.freedesktop.impl.portal.Screenshot" = [ "wlr" ];
+            "org.freedesktop.impl.portal.ScreenCast" = [ "wlr" ];
+          };
+          xp-shell-x11 = {
+            default = [ "gtk" ];
+            # Flameshot falls back to its native X11 capture without this portal.
+            "org.freedesktop.impl.portal.Screenshot" = [ "none" ];
+          };
+        };
+      };
       security.pam.services.win4wine-lock.text = ''
         auth include login
         account include login

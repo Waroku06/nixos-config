@@ -1,0 +1,15 @@
+diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
+index 9e3a67a..6a83bfd 100644
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -255,7 +255,9 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
+ 			return;
+ 		}
+ 
+-		if (!scene_buffer->buffer_is_opaque) {
++		struct wlr_scene_surface *surface = wlr_scene_surface_try_from_buffer(scene_buffer);
++		/* An XRGB frame can still have transparent holes from its X shape. */
++		if (!scene_buffer->buffer_is_opaque || (surface && surface->has_shape)) {
+ 			pixman_region32_copy(opaque, &scene_buffer->opaque_region);
+ 			pixman_region32_intersect_rect(opaque, opaque, 0, 0, width, height);
+ 			pixman_region32_translate(opaque, x, y);

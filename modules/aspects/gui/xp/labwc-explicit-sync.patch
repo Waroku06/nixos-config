@@ -1,0 +1,29 @@
+--- a/src/server.c
++++ b/src/server.c
+@@ -13,1 +13,2 @@
+ #include <wlr/types/wlr_linux_dmabuf_v1.h>
++#include <wlr/types/wlr_linux_drm_syncobj_v1.h>
+@@ -255,3 +256,4 @@ allow_for_sandbox(const struct wlr_security_context_v1_state *security_state,
+ 		"wl_drm",
+ 		"zwp_linux_dmabuf_v1",
++		"wp_linux_drm_syncobj_manager_v1",
+ 		"zwp_primary_selection_device_manager_v1",
+@@ -540,13 +542,17 @@ server_init(struct server *server)
+ 
+ 	if (wlr_renderer_get_texture_formats(
+ 			server->renderer, WLR_BUFFER_CAP_DMABUF)) {
+-		if (wlr_renderer_get_drm_fd(server->renderer) >= 0) {
++		int drm_fd = wlr_renderer_get_drm_fd(server->renderer);
++		if (drm_fd >= 0) {
+ 			wlr_drm_create(server->wl_display, server->renderer);
+ 		}
+ 		server->linux_dmabuf = wlr_linux_dmabuf_v1_create_with_renderer(
+ 			server->wl_display,
+ 			LAB_WLR_LINUX_DMABUF_VERSION,
+ 			server->renderer);
++		if (server->linux_dmabuf && drm_fd >= 0 && server->renderer->features.timeline) {
++			wlr_linux_drm_syncobj_manager_v1_create(server->wl_display, 1, drm_fd);
++		}
+ 	} else {
+ 		wlr_log(WLR_DEBUG, "unable to initialize dmabuf");
+ 	}

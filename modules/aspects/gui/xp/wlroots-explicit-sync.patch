@@ -1,0 +1,1486 @@
+Backport the wlroots 0.19 DRM syncobj support to the Win4Wine 0.18.2 base.
+This includes the GLES2 render pass, scene and cursor buffers, and DRM
+output fences, including the libliftoff and multi-GPU paths.
+
+Upstream wlroots commits:
+a1635fdb 19ffbfe3 d2374b3e 1ad42bea 3067e45c 5552de65 edb867bc
+48f0902a c7035da5 850dd7a7 9e9636f6 5f886351 738bbf01 775817e2
+e6dbe458 b4f077a5 beb9a9ad 128cd07e d7223eae 0d6284eb
+
+diff --git a/backend/drm/atomic.c b/backend/drm/atomic.c
+index df3a6aa8..b7444857 100644
+--- a/backend/drm/atomic.c
++++ b/backend/drm/atomic.c
+@@ -1,6 +1,8 @@
+ #include <drm_fourcc.h>
+ #include <stdlib.h>
+ #include <stdio.h>
++#include <unistd.h>
++#include <wlr/render/drm_syncobj.h>
+ #include <wlr/util/log.h>
+ #include <xf86drm.h>
+ #include <xf86drmMode.h>
+@@ -274,6 +276,15 @@ bool drm_atomic_connector_prepare(struct wlr_drm_connector_state *state, bool mo
+ 			state->primary_fb->wlr_buf->height, &state->base->damage, &fb_damage_clips);
+ 	}
+ 
++	int in_fence_fd = -1;
++	if (state->wait_timeline != NULL) {
++		in_fence_fd = wlr_drm_syncobj_timeline_export_sync_file(state->wait_timeline,
++			state->wait_point);
++		if (in_fence_fd < 0) {
++			return false;
++		}
++	}
++
+ 	bool prev_vrr_enabled =
+ 		output->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED;
+ 	bool vrr_enabled = prev_vrr_enabled;
+@@ -287,6 +298,7 @@ bool drm_atomic_connector_prepare(struct wlr_drm_connector_state *state, bool mo
+ 	state->mode_id = mode_id;
+ 	state->gamma_lut = gamma_lut;
+ 	state->fb_damage_clips = fb_damage_clips;
++	state->primary_in_fence_fd = in_fence_fd;
+ 	state->vrr_enabled = vrr_enabled;
+ 	return true;
+ }
+@@ -307,6 +319,15 @@ void drm_atomic_connector_apply_commit(struct wlr_drm_connector_state *state) {
+ 		WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED : WLR_OUTPUT_ADAPTIVE_SYNC_DISABLED;
+ 
+ 	destroy_blob(drm, state->fb_damage_clips);
++	if (state->primary_in_fence_fd >= 0) {
++		close(state->primary_in_fence_fd);
++	}
++	if (state->out_fence_fd >= 0) {
++		// TODO: error handling
++		wlr_drm_syncobj_timeline_import_sync_file(state->base->signal_timeline,
++			state->base->signal_point, state->out_fence_fd);
++		close(state->out_fence_fd);
++	}
+ }
+ 
+ void drm_atomic_connector_rollback_commit(struct wlr_drm_connector_state *state) {
+@@ -318,6 +339,12 @@ void drm_atomic_connector_rollback_commit(struct wlr_drm_connector_state *state)
+ 	rollback_blob(drm, &crtc->gamma_lut, state->gamma_lut);
+ 
+ 	destroy_blob(drm, state->fb_damage_clips);
++	if (state->primary_in_fence_fd >= 0) {
++		close(state->primary_in_fence_fd);
++	}
++	if (state->out_fence_fd >= 0) {
++		close(state->out_fence_fd);
++	}
+ }
+ 
+ static void plane_disable(struct atomic *atom, struct wlr_drm_plane *plane) {
+@@ -355,12 +382,37 @@ static void set_plane_props(struct atomic *atom, struct wlr_drm_backend *drm,
+ 	atomic_add(atom, id, props->crtc_y, (uint64_t)y);
+ }
+ 
+-static bool supports_cursor_hotspots(const struct wlr_drm_plane* plane) {
++static bool supports_cursor_hotspots(const struct wlr_drm_plane *plane) {
+ 	return plane->props.hotspot_x && plane->props.hotspot_y;
+ }
+ 
++static void set_plane_in_fence_fd(struct atomic *atom,
++		struct wlr_drm_plane *plane, int sync_file_fd) {
++	if (!plane->props.in_fence_fd) {
++		wlr_log(WLR_ERROR, "Plane %"PRIu32 " is missing the IN_FENCE_FD property",
++			plane->id);
++		atom->failed = true;
++		return;
++	}
++
++	atomic_add(atom, plane->id, plane->props.in_fence_fd, sync_file_fd);
++}
++
++static void set_crtc_out_fence_ptr(struct atomic *atom, struct wlr_drm_crtc *crtc,
++		int *fd_ptr) {
++	if (!crtc->props.out_fence_ptr) {
++		wlr_log(WLR_ERROR,
++			"CRTC %"PRIu32" is missing the OUT_FENCE_PTR property",
++			crtc->id);
++		atom->failed = true;
++		return;
++	}
++
++	atomic_add(atom, crtc->id, crtc->props.out_fence_ptr, (uintptr_t)fd_ptr);
++}
++
+ static void atomic_connector_add(struct atomic *atom,
+-		const struct wlr_drm_connector_state *state, bool modeset) {
++		struct wlr_drm_connector_state *state, bool modeset) {
+ 	struct wlr_drm_connector *conn = state->connector;
+ 	struct wlr_drm_backend *drm = conn->backend;
+ 	struct wlr_drm_crtc *crtc = conn->crtc;
+@@ -393,6 +445,12 @@ static void atomic_connector_add(struct atomic *atom,
+ 			atomic_add(atom, crtc->primary->id,
+ 				crtc->primary->props.fb_damage_clips, state->fb_damage_clips);
+ 		}
++		if (state->primary_in_fence_fd >= 0) {
++			set_plane_in_fence_fd(atom, crtc->primary, state->primary_in_fence_fd);
++		}
++		if (state->base->committed & WLR_OUTPUT_STATE_SIGNAL_TIMELINE) {
++			set_crtc_out_fence_ptr(atom, crtc, &state->out_fence_fd);
++		}
+ 		if (crtc->cursor) {
+ 			if (drm_connector_is_cursor_visible(conn)) {
+ 				set_plane_props(atom, drm, crtc->cursor, state->cursor_fb,
+diff --git a/backend/drm/drm.c b/backend/drm/drm.c
+index ea23f174..6caae384 100644
+--- a/backend/drm/drm.c
++++ b/backend/drm/drm.c
+@@ -14,6 +14,7 @@
+ #include <wayland-util.h>
+ #include <wlr/backend/interface.h>
+ #include <wlr/interfaces/wlr_output.h>
++#include <wlr/render/drm_syncobj.h>
+ #include <wlr/render/wlr_renderer.h>
+ #include <wlr/util/box.h>
+ #include <wlr/util/log.h>
+@@ -42,7 +43,9 @@ static const uint32_t COMMIT_OUTPUT_STATE =
+ 	WLR_OUTPUT_STATE_ENABLED |
+ 	WLR_OUTPUT_STATE_GAMMA_LUT |
+ 	WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED |
+-	WLR_OUTPUT_STATE_LAYERS;
++	WLR_OUTPUT_STATE_LAYERS |
++	WLR_OUTPUT_STATE_WAIT_TIMELINE |
++	WLR_OUTPUT_STATE_SIGNAL_TIMELINE;
+ 
+ static const uint32_t SUPPORTED_OUTPUT_STATE =
+ 	WLR_OUTPUT_STATE_BACKEND_OPTIONAL | COMMIT_OUTPUT_STATE;
+@@ -642,6 +645,8 @@ static void drm_connector_state_init(struct wlr_drm_connector_state *state,
+ 		.connector = conn,
+ 		.base = base,
+ 		.active = output_pending_enabled(&conn->output, base),
++		.primary_in_fence_fd = -1,
++		.out_fence_fd = -1,
+ 	};
+ 
+ 	struct wlr_output_mode *mode = conn->output.current_mode;
+@@ -699,6 +704,7 @@ static void drm_connector_state_init(struct wlr_drm_connector_state *state,
+ static void drm_connector_state_finish(struct wlr_drm_connector_state *state) {
+ 	drm_fb_clear(&state->primary_fb);
+ 	drm_fb_clear(&state->cursor_fb);
++	wlr_drm_syncobj_timeline_unref(state->wait_timeline);
+ }
+ 
+ static bool drm_connector_state_update_primary_fb(struct wlr_drm_connector *conn,
+@@ -713,6 +719,14 @@ static bool drm_connector_state_update_primary_fb(struct wlr_drm_connector *conn
+ 	struct wlr_drm_plane *plane = crtc->primary;
+ 	struct wlr_buffer *source_buf = state->base->buffer;
+ 
++	struct wlr_drm_syncobj_timeline *wait_timeline = NULL;
++	uint64_t wait_point = 0;
++	if (state->base->committed & WLR_OUTPUT_STATE_WAIT_TIMELINE) {
++		wait_timeline = state->base->wait_timeline;
++		wait_point = state->base->wait_point;
++	}
++	assert(state->wait_timeline == NULL);
++
+ 	struct wlr_buffer *local_buf;
+ 	if (drm->parent) {
+ 		struct wlr_drm_format format = {0};
+@@ -729,12 +743,23 @@ static bool drm_connector_state_update_primary_fb(struct wlr_drm_connector *conn
+ 			return false;
+ 		}
+ 
+-		local_buf = drm_surface_blit(&plane->mgpu_surf, source_buf);
++		local_buf = drm_surface_blit(&plane->mgpu_surf, source_buf,
++			wait_timeline, wait_point);
+ 		if (local_buf == NULL) {
+ 			return false;
+ 		}
++
++		if (plane->mgpu_surf.timeline != NULL) {
++			state->wait_timeline = wlr_drm_syncobj_timeline_ref(plane->mgpu_surf.timeline);
++			state->wait_point = plane->mgpu_surf.point;
++		}
+ 	} else {
+ 		local_buf = wlr_buffer_lock(source_buf);
++
++		if (wait_timeline != NULL) {
++			state->wait_timeline = wlr_drm_syncobj_timeline_ref(wait_timeline);
++			state->wait_point = wait_point;
++		}
+ 	}
+ 
+ 	bool ok = drm_fb_import(&state->primary_fb, drm, local_buf,
+@@ -1110,7 +1135,7 @@ static bool drm_connector_set_cursor(struct wlr_output *output,
+ 				return false;
+ 			}
+ 
+-			local_buf = drm_surface_blit(&plane->mgpu_surf, buffer);
++			local_buf = drm_surface_blit(&plane->mgpu_surf, buffer, NULL, 0);
+ 			if (local_buf == NULL) {
+ 				return false;
+ 			}
+@@ -1647,6 +1672,11 @@ static bool connect_drm_connector(struct wlr_drm_connector *wlr_conn,
+ 		output->non_desktop = non_desktop;
+ 	}
+ 
++	output->timeline = drm->iface != &legacy_iface;
++	if (drm->parent) {
++		output->timeline = output->timeline && drm->mgpu_renderer.wlr_rend->features.timeline;
++	}
++
+ 	memset(wlr_conn->max_bpc_bounds, 0, sizeof(wlr_conn->max_bpc_bounds));
+ 	if (wlr_conn->props.max_bpc != 0) {
+ 		if (!introspect_drm_prop_range(drm->fd, wlr_conn->props.max_bpc,
+diff --git a/backend/drm/libliftoff.c b/backend/drm/libliftoff.c
+index 85054476..a87a4826 100644
+--- a/backend/drm/libliftoff.c
++++ b/backend/drm/libliftoff.c
+@@ -339,6 +339,17 @@ static bool add_connector(drmModeAtomicReq *req,
+ 		liftoff_layer_set_property(crtc->liftoff_composition_layer,
+ 			"FB_DAMAGE_CLIPS", state->fb_damage_clips);
+ 
++		if (state->primary_in_fence_fd >= 0) {
++			liftoff_layer_set_property(crtc->primary->liftoff_layer,
++				"IN_FENCE_FD", state->primary_in_fence_fd);
++			liftoff_layer_set_property(crtc->liftoff_composition_layer,
++				"IN_FENCE_FD", state->primary_in_fence_fd);
++		}
++		if (state->base->committed & WLR_OUTPUT_STATE_SIGNAL_TIMELINE) {
++			ok = ok && add_prop(req, crtc->id, crtc->props.out_fence_ptr,
++				(uintptr_t)&state->out_fence_fd);
++		}
++
+ 		if (state->base->committed & WLR_OUTPUT_STATE_LAYERS) {
+ 			for (size_t i = 0; i < state->base->layers_len; i++) {
+ 				const struct wlr_output_layer_state *layer_state = &state->base->layers[i];
+diff --git a/backend/drm/properties.c b/backend/drm/properties.c
+index d78bfaf6..05af1673 100644
+--- a/backend/drm/properties.c
++++ b/backend/drm/properties.c
+@@ -40,6 +40,7 @@ static const struct prop_info crtc_info[] = {
+ 	{ "GAMMA_LUT", INDEX(gamma_lut) },
+ 	{ "GAMMA_LUT_SIZE", INDEX(gamma_lut_size) },
+ 	{ "MODE_ID", INDEX(mode_id) },
++	{ "OUT_FENCE_PTR", INDEX(out_fence_ptr) },
+ 	{ "VRR_ENABLED", INDEX(vrr_enabled) },
+ #undef INDEX
+ };
+@@ -55,6 +56,7 @@ static const struct prop_info plane_info[] = {
+ 	{ "FB_ID", INDEX(fb_id) },
+ 	{ "HOTSPOT_X", INDEX(hotspot_x) },
+ 	{ "HOTSPOT_Y", INDEX(hotspot_y) },
++	{ "IN_FENCE_FD", INDEX(in_fence_fd) },
+ 	{ "IN_FORMATS", INDEX(in_formats) },
+ 	{ "SIZE_HINTS", INDEX(size_hints) },
+ 	{ "SRC_H", INDEX(src_h) },
+diff --git a/backend/drm/renderer.c b/backend/drm/renderer.c
+index e4aadc10..ccaade1e 100644
+--- a/backend/drm/renderer.c
++++ b/backend/drm/renderer.c
+@@ -1,5 +1,6 @@
+ #include <assert.h>
+ #include <drm_fourcc.h>
++#include <wlr/render/drm_syncobj.h>
+ #include <wlr/render/swapchain.h>
+ #include <wlr/render/wlr_renderer.h>
+ #include <wlr/util/log.h>
+@@ -46,6 +47,7 @@ void finish_drm_surface(struct wlr_drm_surface *surf) {
+ 		return;
+ 	}
+ 
++	wlr_drm_syncobj_timeline_unref(surf->timeline);
+ 	wlr_swapchain_destroy(surf->swapchain);
+ 
+ 	*surf = (struct wlr_drm_surface){0};
+@@ -68,13 +70,24 @@ bool init_drm_surface(struct wlr_drm_surface *surf,
+ 		return false;
+ 	}
+ 
++	int drm_fd = wlr_renderer_get_drm_fd(renderer->wlr_rend);
++	if (renderer->wlr_rend->features.timeline && drm_fd >= 0) {
++		surf->timeline = wlr_drm_syncobj_timeline_create(drm_fd);
++		if (surf->timeline == NULL) {
++			finish_drm_surface(surf);
++			wlr_log(WLR_ERROR, "Failed to create DRM syncobj timeline");
++			return false;
++		}
++	}
++
+ 	surf->renderer = renderer;
+ 
+ 	return true;
+ }
+ 
+ struct wlr_buffer *drm_surface_blit(struct wlr_drm_surface *surf,
+-		struct wlr_buffer *buffer) {
++		struct wlr_buffer *buffer,
++		struct wlr_drm_syncobj_timeline *wait_timeline, uint64_t wait_point) {
+ 	struct wlr_renderer *renderer = surf->renderer->wlr_rend;
+ 
+ 	if (surf->swapchain->width != buffer->width ||
+@@ -95,7 +108,12 @@ struct wlr_buffer *drm_surface_blit(struct wlr_drm_surface *surf,
+ 		goto error_tex;
+ 	}
+ 
+-	struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(renderer, dst, NULL);
++	surf->point++;
++	const struct wlr_buffer_pass_options pass_options = {
++		.signal_timeline = surf->timeline,
++		.signal_point = surf->point,
++	};
++	struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(renderer, dst, &pass_options);
+ 	if (pass == NULL) {
+ 		wlr_log(WLR_ERROR, "Failed to begin render pass with multi-GPU destination buffer");
+ 		goto error_dst;
+@@ -104,6 +122,8 @@ struct wlr_buffer *drm_surface_blit(struct wlr_drm_surface *surf,
+ 	wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
+ 		.texture = tex,
+ 		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
++		.wait_timeline = wait_timeline,
++		.wait_point = wait_point,
+ 	});
+ 	if (!wlr_render_pass_submit(pass)) {
+ 		wlr_log(WLR_ERROR, "Failed to submit multi-GPU render pass");
+diff --git a/docs/env_vars.md b/docs/env_vars.md
+index a2a86c84..06e47ac5 100644
+--- a/docs/env_vars.md
++++ b/docs/env_vars.md
+@@ -12,6 +12,8 @@ wlroots reads these environment variables
+   renderers: gles2, pixman, vulkan)
+ * *WLR_RENDER_DRM_DEVICE*: specifies the DRM node to use for
+   hardware-accelerated renderers.
++* *WLR_RENDER_NO_EXPLICIT_SYNC*: set to 1 to disable explicit synchronization
++  support in renderers.
+ * *WLR_EGL_NO_MODIFIERS*: set to 1 to disable format modifiers in EGL, this can
+   be used to understand and work around driver bugs.
+ 
+diff --git a/include/backend/drm/drm.h b/include/backend/drm/drm.h
+index 400bbd66..5b239a18 100644
+--- a/include/backend/drm/drm.h
++++ b/include/backend/drm/drm.h
+@@ -141,10 +141,14 @@ struct wlr_drm_connector_state {
+ 	struct wlr_drm_fb *primary_fb;
+ 	struct wlr_drm_fb *cursor_fb;
+ 
++	struct wlr_drm_syncobj_timeline *wait_timeline;
++	uint64_t wait_point;
++
+ 	// used by atomic
+ 	uint32_t mode_id;
+ 	uint32_t gamma_lut;
+ 	uint32_t fb_damage_clips;
++	int primary_in_fence_fd, out_fence_fd;
+ 	bool vrr_enabled;
+ };
+ 
+diff --git a/include/backend/drm/properties.h b/include/backend/drm/properties.h
+index 57073702..421eb427 100644
+--- a/include/backend/drm/properties.h
++++ b/include/backend/drm/properties.h
+@@ -38,6 +38,7 @@ struct wlr_drm_crtc_props {
+ 
+ 	uint32_t active;
+ 	uint32_t mode_id;
++	uint32_t out_fence_ptr;
+ };
+ 
+ struct wlr_drm_plane_props {
+@@ -61,6 +62,7 @@ struct wlr_drm_plane_props {
+ 	uint32_t fb_damage_clips;
+ 	uint32_t hotspot_x;
+ 	uint32_t hotspot_y;
++	uint32_t in_fence_fd;
+ };
+ 
+ bool get_drm_connector_props(int fd, uint32_t id,
+diff --git a/include/backend/drm/renderer.h b/include/backend/drm/renderer.h
+index f53f720b..2cf98fdb 100644
+--- a/include/backend/drm/renderer.h
++++ b/include/backend/drm/renderer.h
+@@ -20,6 +20,9 @@ struct wlr_drm_renderer {
+ struct wlr_drm_surface {
+ 	struct wlr_drm_renderer *renderer;
+ 	struct wlr_swapchain *swapchain;
++
++	struct wlr_drm_syncobj_timeline *timeline;
++	uint64_t point;
+ };
+ 
+ bool init_drm_renderer(struct wlr_drm_backend *drm,
+@@ -32,7 +35,8 @@ bool init_drm_surface(struct wlr_drm_surface *surf,
+ void finish_drm_surface(struct wlr_drm_surface *surf);
+ 
+ struct wlr_buffer *drm_surface_blit(struct wlr_drm_surface *surf,
+-	struct wlr_buffer *buffer);
++	struct wlr_buffer *buffer,
++	struct wlr_drm_syncobj_timeline *wait_timeline, uint64_t wait_point);
+ 
+ bool drm_plane_pick_render_format(struct wlr_drm_plane *plane,
+ 	struct wlr_drm_format *fmt, struct wlr_drm_renderer *renderer);
+diff --git a/include/render/egl.h b/include/render/egl.h
+index 0765cce7..103ab57d 100644
+--- a/include/render/egl.h
++++ b/include/render/egl.h
+@@ -38,6 +38,10 @@ struct wlr_egl {
+ 		PFNEGLQUERYDISPLAYATTRIBEXTPROC eglQueryDisplayAttribEXT;
+ 		PFNEGLQUERYDEVICESTRINGEXTPROC eglQueryDeviceStringEXT;
+ 		PFNEGLQUERYDEVICESEXTPROC eglQueryDevicesEXT;
++		PFNEGLCREATESYNCKHRPROC eglCreateSyncKHR;
++		PFNEGLDESTROYSYNCKHRPROC eglDestroySyncKHR;
++		PFNEGLDUPNATIVEFENCEFDANDROIDPROC eglDupNativeFenceFDANDROID;
++		PFNEGLWAITSYNCKHRPROC eglWaitSyncKHR;
+ 	} procs;
+ 
+ 	bool has_modifiers;
+@@ -105,4 +109,12 @@ bool wlr_egl_make_current(struct wlr_egl *egl, struct wlr_egl_context *save_cont
+ 
+ bool wlr_egl_unset_current(struct wlr_egl *egl);
+ 
++EGLSyncKHR wlr_egl_create_sync(struct wlr_egl *egl, int fence_fd);
++
++void wlr_egl_destroy_sync(struct wlr_egl *egl, EGLSyncKHR sync);
++
++int wlr_egl_dup_fence_fd(struct wlr_egl *egl, EGLSyncKHR sync);
++
++bool wlr_egl_wait_sync(struct wlr_egl *egl, EGLSyncKHR sync);
++
+ #endif
+diff --git a/include/render/gles2.h b/include/render/gles2.h
+index a472ee9c..0f24ae38 100644
+--- a/include/render/gles2.h
++++ b/include/render/gles2.h
+@@ -138,6 +138,8 @@ struct wlr_gles2_render_pass {
+ 	float projection_matrix[9];
+ 	struct wlr_egl_context prev_ctx;
+ 	struct wlr_gles2_render_timer *timer;
++	struct wlr_drm_syncobj_timeline *signal_timeline;
++	uint64_t signal_point;
+ };
+ 
+ bool is_gles2_pixel_format_supported(const struct wlr_gles2_renderer *renderer,
+@@ -169,6 +171,7 @@ void push_gles2_debug_(struct wlr_gles2_renderer *renderer,
+ void pop_gles2_debug(struct wlr_gles2_renderer *renderer);
+ 
+ struct wlr_gles2_render_pass *begin_gles2_buffer_pass(struct wlr_gles2_buffer *buffer,
+-	struct wlr_egl_context *prev_ctx, struct wlr_gles2_render_timer *timer);
++	struct wlr_egl_context *prev_ctx, struct wlr_gles2_render_timer *timer,
++	struct wlr_drm_syncobj_timeline *signal_timeline, uint64_t signal_point);
+ 
+ #endif
+diff --git a/include/types/wlr_output.h b/include/types/wlr_output.h
+index 09be3551..bd095d8f 100644
+--- a/include/types/wlr_output.h
++++ b/include/types/wlr_output.h
+@@ -18,7 +18,8 @@ bool output_ensure_buffer(struct wlr_output *output,
+ bool output_cursor_set_texture(struct wlr_output_cursor *cursor,
+ 	struct wlr_texture *texture, bool own_texture, const struct wlr_fbox *src_box,
+ 	int dst_width, int dst_height, enum wl_output_transform transform,
+-	int32_t hotspot_x, int32_t hotspot_y);
++	int32_t hotspot_x, int32_t hotspot_y, struct wlr_drm_syncobj_timeline *wait_timeline,
++	uint64_t wait_point);
+ 
+ void output_defer_present(struct wlr_output *output, struct wlr_output_event_present event);
+ 
+diff --git a/include/wlr/render/drm_syncobj.h b/include/wlr/render/drm_syncobj.h
+index be3dce2d..bf406d87 100644
+--- a/include/wlr/render/drm_syncobj.h
++++ b/include/wlr/render/drm_syncobj.h
+@@ -62,6 +62,17 @@ struct wlr_drm_syncobj_timeline *wlr_drm_syncobj_timeline_ref(struct wlr_drm_syn
+  * Unreference a synchronization timeline.
+  */
+ void wlr_drm_syncobj_timeline_unref(struct wlr_drm_syncobj_timeline *timeline);
++/**
++ * Export a drm_syncobj FD from a timeline.
++ */
++int wlr_drm_syncobj_timeline_export(struct wlr_drm_syncobj_timeline *timeline);
++/**
++ * Transfer a point from a timeline to another.
++ *
++ * Both timelines must have been created with the same DRM FD.
++ */
++bool wlr_drm_syncobj_timeline_transfer(struct wlr_drm_syncobj_timeline *dst,
++	uint64_t dst_point, struct wlr_drm_syncobj_timeline *src, uint64_t src_point);
+ /**
+  * Check if a timeline point has been signalled or has materialized.
+  *
+diff --git a/include/wlr/render/pass.h b/include/wlr/render/pass.h
+index 66480f7f..2159bc3d 100644
+--- a/include/wlr/render/pass.h
++++ b/include/wlr/render/pass.h
+@@ -33,6 +33,17 @@ struct wlr_buffer_pass_options {
+ 	/* Color transform to apply to the output of the render pass,
+ 	 * leave NULL to indicate sRGB/no custom transform */
+ 	struct wlr_color_transform *color_transform;
++
++	/* Signal a timeline synchronization point when the render pass completes.
++	 *
++	 * When a compositor provides a signal timeline, the renderer may skip
++	 * implicit signal synchronization.
++	 *
++	 * Support for this feature is advertised by features.timeline in
++	 * struct wlr_renderer.
++	 */
++	struct wlr_drm_syncobj_timeline *signal_timeline;
++	uint64_t signal_point;
+ };
+ 
+ /**
+@@ -88,6 +99,17 @@ struct wlr_render_texture_options {
+ 	enum wlr_scale_filter_mode filter_mode;
+ 	/* Blend mode */
+ 	enum wlr_render_blend_mode blend_mode;
++
++	/* Wait for a timeline synchronization point before texturing.
++	 *
++	 * When a compositor provides a wait timeline, the renderer may skip
++	 * implicit wait synchronization.
++	 *
++	 * Support for this feature is advertised by features.timeline in
++	 * struct wlr_renderer.
++	 */
++	struct wlr_drm_syncobj_timeline *wait_timeline;
++	uint64_t wait_point;
+ };
+ 
+ /**
+diff --git a/include/wlr/render/wlr_renderer.h b/include/wlr/render/wlr_renderer.h
+index bb9a55fc..4a8ccd39 100644
+--- a/include/wlr/render/wlr_renderer.h
++++ b/include/wlr/render/wlr_renderer.h
+@@ -45,6 +45,12 @@ struct wlr_renderer {
+ 		 * Does the renderer support color transforms on its output?
+ 		 */
+ 		bool output_color_transform;
++		/**
++		 * Whether wait/signal timelines are supported.
++		 *
++		 * See struct wlr_drm_syncobj_timeline.
++		 */
++		bool timeline;
+ 	} features;
+ 
+ 	// private state
+diff --git a/include/wlr/types/wlr_linux_drm_syncobj_v1.h b/include/wlr/types/wlr_linux_drm_syncobj_v1.h
+index 4eae2423..02cdb42a 100644
+--- a/include/wlr/types/wlr_linux_drm_syncobj_v1.h
++++ b/include/wlr/types/wlr_linux_drm_syncobj_v1.h
+@@ -46,4 +46,13 @@ struct wlr_linux_drm_syncobj_manager_v1 *wlr_linux_drm_syncobj_manager_v1_create
+ struct wlr_linux_drm_syncobj_surface_v1_state *wlr_linux_drm_syncobj_v1_get_surface_state(
+ 	struct wlr_surface *surface);
+ 
++/**
++ * Signal the release point when wlr_buffer.events.release is emitted.
++ *
++ * Compositors unwilling to track fine-grained commit release can call this
++ * helper on surface commit.
++ */
++bool wlr_linux_drm_syncobj_v1_state_signal_release_with_buffer(
++	struct wlr_linux_drm_syncobj_surface_v1_state *state, struct wlr_buffer *buffer);
++
+ #endif
+diff --git a/include/wlr/types/wlr_output.h b/include/wlr/types/wlr_output.h
+index ead47039..f32e15ef 100644
+--- a/include/wlr/types/wlr_output.h
++++ b/include/wlr/types/wlr_output.h
+@@ -45,6 +45,8 @@ struct wlr_output_cursor {
+ 	int32_t hotspot_x, hotspot_y;
+ 	struct wlr_texture *texture;
+ 	bool own_texture;
++	struct wlr_drm_syncobj_timeline *wait_timeline;
++	uint64_t wait_point;
+ 	struct wl_listener renderer_destroy;
+ 	struct wl_list link;
+ };
+@@ -66,6 +68,8 @@ enum wlr_output_state_field {
+ 	WLR_OUTPUT_STATE_RENDER_FORMAT = 1 << 8,
+ 	WLR_OUTPUT_STATE_SUBPIXEL = 1 << 9,
+ 	WLR_OUTPUT_STATE_LAYERS = 1 << 10,
++	WLR_OUTPUT_STATE_WAIT_TIMELINE = 1 << 11,
++	WLR_OUTPUT_STATE_SIGNAL_TIMELINE = 1 << 12,
+ };
+ 
+ enum wlr_output_state_mode_type {
+@@ -109,6 +113,11 @@ struct wlr_output_state {
+ 
+ 	struct wlr_output_layer_state *layers;
+ 	size_t layers_len;
++
++	struct wlr_drm_syncobj_timeline *wait_timeline;
++	uint64_t wait_point;
++	struct wlr_drm_syncobj_timeline *signal_timeline;
++	uint64_t signal_point;
+ };
+ 
+ struct wlr_output_impl;
+@@ -162,6 +171,8 @@ struct wlr_output {
+ 
+ 	// true for example with VR headsets
+ 	bool non_desktop;
++	// Whether wait/signal timelines are supported
++	bool timeline;
+ 
+ 	// Commit sequence number. Incremented on each commit, may overflow.
+ 	uint32_t commit_seq;
+@@ -536,6 +547,33 @@ void wlr_output_state_set_damage(struct wlr_output_state *state,
+  */
+ void wlr_output_state_set_layers(struct wlr_output_state *state,
+ 	struct wlr_output_layer_state *layers, size_t layers_len);
++/**
++ * Set a timeline point to wait on before displaying the next frame.
++ *
++ * Committing a wait timeline point without a buffer is invalid.
++ *
++ * There is only a single wait timeline point, waiting for multiple timeline
++ * points is unsupported.
++ *
++ * Support for this feature is advertised by the timeline field in
++ * struct wlr_output.
++ */
++void wlr_output_state_set_wait_timeline(struct wlr_output_state *state,
++	struct wlr_drm_syncobj_timeline *timeline, uint64_t src_point);
++/**
++ * Set a timeline point to be signalled when the frame is no longer being used
++ * by the backend.
++ *
++ * Committing a signal timeline point without a buffer is invalid.
++ *
++ * There is only a single signal timeline point, signalling multiple timeline
++ * points is unsupported.
++ *
++ * Support for this feature is advertised by the timeline field in
++ * struct wlr_output.
++ */
++void wlr_output_state_set_signal_timeline(struct wlr_output_state *state,
++	struct wlr_drm_syncobj_timeline *timeline, uint64_t dst_point);
+ 
+ /**
+  * Copies the output state from src to dst. It is safe to then
+diff --git a/include/wlr/types/wlr_scene.h b/include/wlr/types/wlr_scene.h
+index 728750b7..f5f6f6c4 100644
+--- a/include/wlr/types/wlr_scene.h
++++ b/include/wlr/types/wlr_scene.h
+@@ -199,6 +199,9 @@ struct wlr_scene_buffer {
+ 	int buffer_width, buffer_height;
+ 	bool buffer_is_opaque;
+ 
++	struct wlr_drm_syncobj_timeline *wait_timeline;
++	uint64_t wait_point;
++
+ 	struct wl_listener buffer_release;
+ 	struct wl_listener renderer_destroy;
+ };
+@@ -232,6 +235,9 @@ struct wlr_scene_output {
+ 	struct wl_list damage_highlight_regions;
+ 
+ 	struct wl_array render_list;
++
++	struct wlr_drm_syncobj_timeline *in_timeline;
++	uint64_t in_point;
+ };
+ 
+ struct wlr_scene_timer {
+@@ -436,6 +442,28 @@ void wlr_scene_buffer_set_buffer(struct wlr_scene_buffer *scene_buffer,
+ void wlr_scene_buffer_set_buffer_with_damage(struct wlr_scene_buffer *scene_buffer,
+ 	struct wlr_buffer *buffer, const pixman_region32_t *region);
+ 
++/**
++ * Options for wlr_scene_buffer_set_buffer_with_options().
++ */
++struct wlr_scene_buffer_set_buffer_options {
++	// The damage region is in buffer-local coordinates. If the region is NULL,
++	// the whole buffer node will be damaged.
++	const pixman_region32_t *damage;
++
++	// Wait for a timeline synchronization point before reading from the buffer.
++	struct wlr_drm_syncobj_timeline *wait_timeline;
++	uint64_t wait_point;
++};
++
++/**
++ * Sets the buffer's backing buffer.
++ *
++ * If the buffer is NULL, the buffer node will not be displayed. If options is
++ * NULL, empty options are used.
++ */
++void wlr_scene_buffer_set_buffer_with_options(struct wlr_scene_buffer *scene_buffer,
++	struct wlr_buffer *buffer, const struct wlr_scene_buffer_set_buffer_options *options);
++
+ /**
+  * Sets the buffer's opaque region. This is an optimization hint used to
+  * determine if buffers which reside under this one need to be rendered or not.
+diff --git a/render/drm_syncobj.c b/render/drm_syncobj.c
+index af3e79fc..f7120df3 100644
+--- a/render/drm_syncobj.c
++++ b/render/drm_syncobj.c
+@@ -67,6 +67,28 @@ void wlr_drm_syncobj_timeline_unref(struct wlr_drm_syncobj_timeline *timeline) {
+ 	free(timeline);
+ }
+ 
++int wlr_drm_syncobj_timeline_export(struct wlr_drm_syncobj_timeline *timeline) {
++	int drm_syncobj_fd = -1;
++	if (drmSyncobjHandleToFD(timeline->drm_fd, timeline->handle, &drm_syncobj_fd) != 0) {
++		wlr_log_errno(WLR_ERROR, "drmSyncobjHandleToFD failed");
++		return -1;
++	}
++	return drm_syncobj_fd;
++}
++
++bool wlr_drm_syncobj_timeline_transfer(struct wlr_drm_syncobj_timeline *dst,
++		uint64_t dst_point, struct wlr_drm_syncobj_timeline *src, uint64_t src_point) {
++	assert(dst->drm_fd == src->drm_fd);
++
++	if (drmSyncobjTransfer(dst->drm_fd, dst->handle, dst_point,
++			src->handle, src_point, 0) != 0) {
++		wlr_log_errno(WLR_ERROR, "drmSyncobjTransfer failed");
++		return false;
++	}
++
++	return true;
++}
++
+ int wlr_drm_syncobj_timeline_export_sync_file(struct wlr_drm_syncobj_timeline *timeline,
+ 		uint64_t src_point) {
+ 	int sync_file_fd = -1;
+diff --git a/render/egl.c b/render/egl.c
+index 19868ca8..ce0c95d9 100644
+--- a/render/egl.c
++++ b/render/egl.c
+@@ -348,6 +348,18 @@ static bool egl_init_display(struct wlr_egl *egl, EGLDisplay display) {
+ 		return false;
+ 	}
+ 
++	if (check_egl_ext(display_exts_str, "EGL_KHR_fence_sync") &&
++			check_egl_ext(display_exts_str, "EGL_ANDROID_native_fence_sync")) {
++		load_egl_proc(&egl->procs.eglCreateSyncKHR, "eglCreateSyncKHR");
++		load_egl_proc(&egl->procs.eglDestroySyncKHR, "eglDestroySyncKHR");
++		load_egl_proc(&egl->procs.eglDupNativeFenceFDANDROID,
++			"eglDupNativeFenceFDANDROID");
++	}
++
++	if (check_egl_ext(display_exts_str, "EGL_KHR_wait_sync")) {
++		load_egl_proc(&egl->procs.eglWaitSyncKHR, "eglWaitSyncKHR");
++	}
++
+ 	egl->exts.IMG_context_priority =
+ 		check_egl_ext(display_exts_str, "EGL_IMG_context_priority");
+ 
+@@ -1014,3 +1026,65 @@ int wlr_egl_dup_drm_fd(struct wlr_egl *egl) {
+ 	}
+ 	return fd;
+ }
++
++EGLSyncKHR wlr_egl_create_sync(struct wlr_egl *egl, int fence_fd) {
++	if (!egl->procs.eglCreateSyncKHR) {
++		return EGL_NO_SYNC_KHR;
++	}
++
++	EGLint attribs[3] = { EGL_NONE };
++	int dup_fd = -1;
++	if (fence_fd >= 0) {
++		dup_fd = fcntl(fence_fd, F_DUPFD_CLOEXEC, 0);
++		if (dup_fd < 0) {
++			wlr_log_errno(WLR_ERROR, "dup failed");
++			return EGL_NO_SYNC_KHR;
++		}
++
++		attribs[0] = EGL_SYNC_NATIVE_FENCE_FD_ANDROID;
++		attribs[1] = dup_fd;
++		attribs[2] = EGL_NONE;
++	}
++
++	EGLSyncKHR sync = egl->procs.eglCreateSyncKHR(egl->display,
++		EGL_SYNC_NATIVE_FENCE_ANDROID, attribs);
++	if (sync == EGL_NO_SYNC_KHR) {
++		wlr_log(WLR_ERROR, "eglCreateSyncKHR failed");
++		if (dup_fd >= 0) {
++			close(dup_fd);
++		}
++	}
++	return sync;
++}
++
++void wlr_egl_destroy_sync(struct wlr_egl *egl, EGLSyncKHR sync) {
++	if (sync == EGL_NO_SYNC_KHR) {
++		return;
++	}
++	assert(egl->procs.eglDestroySyncKHR);
++	if (egl->procs.eglDestroySyncKHR(egl->display, sync) != EGL_TRUE) {
++		wlr_log(WLR_ERROR, "eglDestroySyncKHR failed");
++	}
++}
++
++int wlr_egl_dup_fence_fd(struct wlr_egl *egl, EGLSyncKHR sync) {
++	if (!egl->procs.eglDupNativeFenceFDANDROID) {
++		return -1;
++	}
++
++	int fd = egl->procs.eglDupNativeFenceFDANDROID(egl->display, sync);
++	if (fd == EGL_NO_NATIVE_FENCE_FD_ANDROID) {
++		wlr_log(WLR_ERROR, "eglDupNativeFenceFDANDROID failed");
++		return -1;
++	}
++
++	return fd;
++}
++
++bool wlr_egl_wait_sync(struct wlr_egl *egl, EGLSyncKHR sync) {
++	if (egl->procs.eglWaitSyncKHR(egl->display, sync, 0) != EGL_TRUE) {
++		wlr_log(WLR_ERROR, "eglWaitSyncKHR failed");
++		return false;
++	}
++	return true;
++}
+diff --git a/render/gles2/pass.c b/render/gles2/pass.c
+index 9177b0a1..2942ab58 100644
+--- a/render/gles2/pass.c
++++ b/render/gles2/pass.c
+@@ -2,8 +2,11 @@
+ #include <assert.h>
+ #include <pixman.h>
+ #include <time.h>
++#include <unistd.h>
++#include <wlr/render/drm_syncobj.h>
+ #include <wlr/types/wlr_matrix.h>
+ #include <wlr/util/transform.h>
++#include "render/egl.h"
+ #include "render/gles2.h"
+ #include "types/wlr_matrix.h"
+ 
+@@ -21,6 +24,7 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
+ 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
+ 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+ 	struct wlr_gles2_render_timer *timer = pass->timer;
++	bool ok = false;
+ 
+ 	push_gles2_debug(renderer);
+ 
+@@ -36,16 +40,40 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
+ 		clock_gettime(CLOCK_MONOTONIC, &timer->cpu_end);
+ 	}
+ 
+-	glFlush();
++	if (pass->signal_timeline != NULL) {
++		EGLSyncKHR sync = wlr_egl_create_sync(renderer->egl, -1);
++		if (sync == EGL_NO_SYNC_KHR) {
++			goto out;
++		}
++
++		int sync_file_fd = wlr_egl_dup_fence_fd(renderer->egl, sync);
++		wlr_egl_destroy_sync(renderer->egl, sync);
++		if (sync_file_fd < 0) {
++			goto out;
++		}
++
++		bool ok = wlr_drm_syncobj_timeline_import_sync_file(pass->signal_timeline, pass->signal_point, sync_file_fd);
++		close(sync_file_fd);
++		if (!ok) {
++			goto out;
++		}
++	} else {
++		glFlush();
++	}
++
++	ok = true;
++
++out:
+ 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+ 
+ 	pop_gles2_debug(renderer);
+ 	wlr_egl_restore_context(&pass->prev_ctx);
+ 
++	wlr_drm_syncobj_timeline_unref(pass->signal_timeline);
+ 	wlr_buffer_unlock(pass->buffer->buffer);
+ 	free(pass);
+ 
+-	return true;
++	return ok;
+ }
+ 
+ static void render(const struct wlr_box *box, const pixman_region32_t *clip, GLint attrib) {
+@@ -175,6 +203,27 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
+ 	src_fbox.height /= options->texture->height;
+ 
+ 	push_gles2_debug(renderer);
++
++	if (options->wait_timeline != NULL) {
++		int sync_file_fd =
++			wlr_drm_syncobj_timeline_export_sync_file(options->wait_timeline, options->wait_point);
++		if (sync_file_fd < 0) {
++			return;
++		}
++
++		EGLSyncKHR sync = wlr_egl_create_sync(renderer->egl, sync_file_fd);
++		close(sync_file_fd);
++		if (sync == EGL_NO_SYNC_KHR) {
++			return;
++		}
++
++		bool ok = wlr_egl_wait_sync(renderer->egl, sync);
++		wlr_egl_destroy_sync(renderer->egl, sync);
++		if (!ok) {
++			return;
++		}
++	}
++
+ 	setup_blending(!texture->has_alpha && alpha == 1.0 ?
+ 		WLR_RENDER_BLEND_MODE_NONE : options->blend_mode);
+ 
+@@ -247,7 +296,8 @@ static const char *reset_status_str(GLenum status) {
+ }
+ 
+ struct wlr_gles2_render_pass *begin_gles2_buffer_pass(struct wlr_gles2_buffer *buffer,
+-		struct wlr_egl_context *prev_ctx, struct wlr_gles2_render_timer *timer) {
++		struct wlr_egl_context *prev_ctx, struct wlr_gles2_render_timer *timer,
++		struct wlr_drm_syncobj_timeline *signal_timeline, uint64_t signal_point) {
+ 	struct wlr_gles2_renderer *renderer = buffer->renderer;
+ 	struct wlr_buffer *wlr_buffer = buffer->buffer;
+ 
+@@ -275,6 +325,10 @@ struct wlr_gles2_render_pass *begin_gles2_buffer_pass(struct wlr_gles2_buffer *b
+ 	pass->buffer = buffer;
+ 	pass->timer = timer;
+ 	pass->prev_ctx = *prev_ctx;
++	if (signal_timeline != NULL) {
++		pass->signal_timeline = wlr_drm_syncobj_timeline_ref(signal_timeline);
++		pass->signal_point = signal_point;
++	}
+ 
+ 	matrix_projection(pass->projection_matrix, wlr_buffer->width, wlr_buffer->height,
+ 		WL_OUTPUT_TRANSFORM_FLIPPED_180);
+diff --git a/render/gles2/renderer.c b/render/gles2/renderer.c
+index 4694b2a8..4cdbf3f6 100644
+--- a/render/gles2/renderer.c
++++ b/render/gles2/renderer.c
+@@ -15,6 +15,7 @@
+ #include <wlr/types/wlr_matrix.h>
+ #include <wlr/util/box.h>
+ #include <wlr/util/log.h>
++#include <xf86drm.h>
+ #include "render/egl.h"
+ #include "render/gles2.h"
+ #include "render/pixel_format.h"
+@@ -259,7 +260,8 @@ static struct wlr_render_pass *gles2_begin_buffer_pass(struct wlr_renderer *wlr_
+ 		return NULL;
+ 	}
+ 
+-	struct wlr_gles2_render_pass *pass = begin_gles2_buffer_pass(buffer, &prev_ctx, timer);
++	struct wlr_gles2_render_pass *pass = begin_gles2_buffer_pass(buffer,
++		&prev_ctx, timer, options->signal_timeline, options->signal_point);
+ 	if (!pass) {
+ 		return NULL;
+ 	}
+@@ -683,6 +685,13 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
+ 
+ 	get_gles2_shm_formats(renderer, &renderer->shm_texture_formats);
+ 
++	int drm_fd = wlr_renderer_get_drm_fd(&renderer->wlr_renderer);
++	uint64_t cap_syncobj_timeline;
++	if (drm_fd >= 0 && drmGetCap(drm_fd, DRM_CAP_SYNCOBJ_TIMELINE, &cap_syncobj_timeline) == 0) {
++		renderer->wlr_renderer.features.timeline = egl->procs.eglDupNativeFenceFDANDROID &&
++			egl->procs.eglWaitSyncKHR && cap_syncobj_timeline != 0;
++	}
++
+ 	return &renderer->wlr_renderer;
+ 
+ error:
+diff --git a/render/wlr_renderer.c b/render/wlr_renderer.c
+index 6a28908c..a580ab56 100644
+--- a/render/wlr_renderer.c
++++ b/render/wlr_renderer.c
+@@ -274,6 +274,9 @@ out:
+ 	if (own_drm_fd && drm_fd >= 0) {
+ 		close(drm_fd);
+ 	}
++	if (renderer != NULL && env_parse_bool("WLR_RENDER_NO_EXPLICIT_SYNC")) {
++		renderer->features.timeline = false;
++	}
+ 	return renderer;
+ }
+ 
+diff --git a/types/output/cursor.c b/types/output/cursor.c
+index 2bf78528..95793a39 100644
+--- a/types/output/cursor.c
++++ b/types/output/cursor.c
+@@ -3,6 +3,7 @@
+ #include <stdlib.h>
+ #include <wlr/interfaces/wlr_output.h>
+ #include <wlr/render/swapchain.h>
++#include <wlr/render/drm_syncobj.h>
+ #include <wlr/render/wlr_renderer.h>
+ #include <wlr/types/wlr_compositor.h>
+ #include <wlr/util/log.h>
+@@ -271,6 +272,8 @@ static struct wlr_buffer *render_cursor_buffer(struct wlr_output_cursor *cursor)
+ 		.src_box = cursor->src_box,
+ 		.dst_box = dst_box,
+ 		.transform = transform,
++		.wait_timeline = cursor->wait_timeline,
++		.wait_point = cursor->wait_point,
+ 	});
+ 
+ 	if (!wlr_render_pass_submit(pass)) {
+@@ -355,20 +358,22 @@ bool wlr_output_cursor_set_buffer(struct wlr_output_cursor *cursor,
+ 	hotspot_y /= cursor->output->scale;
+ 
+ 	return output_cursor_set_texture(cursor, texture, true, &src_box,
+-		dst_width, dst_height, WL_OUTPUT_TRANSFORM_NORMAL, hotspot_x, hotspot_y);
++		dst_width, dst_height, WL_OUTPUT_TRANSFORM_NORMAL, hotspot_x, hotspot_y,
++		NULL, 0);
+ }
+ 
+ static void output_cursor_handle_renderer_destroy(struct wl_listener *listener,
+ 		void *data) {
+ 	struct wlr_output_cursor *cursor = wl_container_of(listener, cursor, renderer_destroy);
+ 	output_cursor_set_texture(cursor, NULL, false, NULL, 0, 0,
+-		WL_OUTPUT_TRANSFORM_NORMAL, 0, 0);
++		WL_OUTPUT_TRANSFORM_NORMAL, 0, 0, NULL, 0);
+ }
+ 
+ bool output_cursor_set_texture(struct wlr_output_cursor *cursor,
+ 		struct wlr_texture *texture, bool own_texture, const struct wlr_fbox *src_box,
+ 		int dst_width, int dst_height, enum wl_output_transform transform,
+-		int32_t hotspot_x, int32_t hotspot_y) {
++		int32_t hotspot_x, int32_t hotspot_y,
++		struct wlr_drm_syncobj_timeline *wait_timeline, uint64_t wait_point) {
+ 	struct wlr_output *output = cursor->output;
+ 
+ 	output_cursor_reset(cursor);
+@@ -395,6 +400,15 @@ bool output_cursor_set_texture(struct wlr_output_cursor *cursor,
+ 	cursor->texture = texture;
+ 	cursor->own_texture = own_texture;
+ 
++	wlr_drm_syncobj_timeline_unref(cursor->wait_timeline);
++	if (wait_timeline != NULL) {
++		cursor->wait_timeline = wlr_drm_syncobj_timeline_ref(wait_timeline);
++		cursor->wait_point = wait_point;
++	} else {
++		cursor->wait_timeline = NULL;
++		cursor->wait_point = 0;
++	}
++
+ 	wl_list_remove(&cursor->renderer_destroy.link);
+ 	if (texture != NULL) {
+ 		cursor->renderer_destroy.notify = output_cursor_handle_renderer_destroy;
+@@ -471,6 +485,7 @@ void wlr_output_cursor_destroy(struct wlr_output_cursor *cursor) {
+ 	if (cursor->own_texture) {
+ 		wlr_texture_destroy(cursor->texture);
+ 	}
++	wlr_drm_syncobj_timeline_unref(cursor->wait_timeline);
+ 	wl_list_remove(&cursor->link);
+ 	free(cursor);
+ }
+diff --git a/types/output/output.c b/types/output/output.c
+index 818f4549..1c9a0077 100644
+--- a/types/output/output.c
++++ b/types/output/output.c
+@@ -563,9 +563,19 @@ static bool output_basic_test(struct wlr_output *output,
+ 			wlr_log(WLR_DEBUG, "Primary buffer size mismatch");
+ 			return false;
+ 		}
+-	} else if (state->tearing_page_flip) {
+-		wlr_log(WLR_ERROR, "Trying to commit a tearing page flip without a buffer?");
+-		return false;
++	} else {
++		if (state->tearing_page_flip) {
++			wlr_log(WLR_ERROR, "Tried to commit a tearing page flip without a buffer");
++			return false;
++		}
++		if (state->committed & WLR_OUTPUT_STATE_WAIT_TIMELINE) {
++			wlr_log(WLR_DEBUG, "Tried to set wait timeline without a buffer");
++			return false;
++		}
++		if (state->committed & WLR_OUTPUT_STATE_SIGNAL_TIMELINE) {
++			wlr_log(WLR_DEBUG, "Tried to set signal timeline without a buffer");
++			return false;
++		}
+ 	}
+ 
+ 	if (state->committed & WLR_OUTPUT_STATE_RENDER_FORMAT) {
+@@ -632,6 +642,12 @@ static bool output_basic_test(struct wlr_output *output,
+ 		}
+ 	}
+ 
++	if ((state->committed & (WLR_OUTPUT_STATE_WAIT_TIMELINE | WLR_OUTPUT_STATE_SIGNAL_TIMELINE)) &&
++			!output->timeline) {
++		wlr_log(WLR_DEBUG, "Wait/signal timelines are not supported for this output");
++		return false;
++	}
++
+ 	return true;
+ }
+ 
+diff --git a/types/output/state.c b/types/output/state.c
+index 0909b3e8..465b54ad 100644
+--- a/types/output/state.c
++++ b/types/output/state.c
+@@ -1,5 +1,6 @@
+ #include <stdlib.h>
+ #include <string.h>
++#include <wlr/render/drm_syncobj.h>
+ #include <wlr/util/log.h>
+ #include "types/wlr_output.h"
+ 
+@@ -16,6 +17,8 @@ void wlr_output_state_finish(struct wlr_output_state *state) {
+ 	state->buffer = NULL;
+ 	pixman_region32_fini(&state->damage);
+ 	free(state->gamma_lut);
++	wlr_drm_syncobj_timeline_unref(state->wait_timeline);
++	wlr_drm_syncobj_timeline_unref(state->signal_timeline);
+ }
+ 
+ void wlr_output_state_set_enabled(struct wlr_output_state *state,
+@@ -114,16 +117,36 @@ void wlr_output_state_set_layers(struct wlr_output_state *state,
+ 	state->layers_len = layers_len;
+ }
+ 
++void wlr_output_state_set_wait_timeline(struct wlr_output_state *state,
++		struct wlr_drm_syncobj_timeline *timeline, uint64_t src_point) {
++	state->committed |= WLR_OUTPUT_STATE_WAIT_TIMELINE;
++	wlr_drm_syncobj_timeline_unref(state->wait_timeline);
++	state->wait_timeline = wlr_drm_syncobj_timeline_ref(timeline);
++	state->wait_point = src_point;
++}
++
++void wlr_output_state_set_signal_timeline(struct wlr_output_state *state,
++		struct wlr_drm_syncobj_timeline *timeline, uint64_t dst_point) {
++	state->committed |= WLR_OUTPUT_STATE_SIGNAL_TIMELINE;
++	wlr_drm_syncobj_timeline_unref(state->signal_timeline);
++	state->signal_timeline = wlr_drm_syncobj_timeline_ref(timeline);
++	state->signal_point = dst_point;
++}
++
+ bool wlr_output_state_copy(struct wlr_output_state *dst,
+ 		const struct wlr_output_state *src) {
+ 	struct wlr_output_state copy = *src;
+ 	copy.committed &= ~(WLR_OUTPUT_STATE_BUFFER |
+ 		WLR_OUTPUT_STATE_DAMAGE |
+-		WLR_OUTPUT_STATE_GAMMA_LUT);
++		WLR_OUTPUT_STATE_GAMMA_LUT |
++		WLR_OUTPUT_STATE_WAIT_TIMELINE |
++		WLR_OUTPUT_STATE_SIGNAL_TIMELINE);
+ 	copy.buffer = NULL;
+ 	pixman_region32_init(&copy.damage);
+ 	copy.gamma_lut = NULL;
+ 	copy.gamma_lut_size = 0;
++	copy.wait_timeline = NULL;
++	copy.signal_timeline = NULL;
+ 
+ 	if (src->committed & WLR_OUTPUT_STATE_BUFFER) {
+ 		wlr_output_state_set_buffer(&copy, src->buffer);
+@@ -142,6 +165,15 @@ bool wlr_output_state_copy(struct wlr_output_state *dst,
+ 		}
+ 	}
+ 
++	if (src->committed & WLR_OUTPUT_STATE_WAIT_TIMELINE) {
++		wlr_output_state_set_wait_timeline(&copy, src->wait_timeline,
++			src->wait_point);
++	}
++	if (src->committed & WLR_OUTPUT_STATE_SIGNAL_TIMELINE) {
++		wlr_output_state_set_signal_timeline(&copy, src->signal_timeline,
++			src->signal_point);
++	}
++
+ 	wlr_output_state_finish(dst);
+ 	*dst = copy;
+ 	return true;
+diff --git a/types/scene/surface.c b/types/scene/surface.c
+index d9a7ed74..df2d423c 100644
+--- a/types/scene/surface.c
++++ b/types/scene/surface.c
+@@ -6,6 +6,7 @@
+ #include <wlr/types/wlr_scene.h>
+ #include <wlr/util/region.h>
+ #include <wlr/types/wlr_fractional_scale_v1.h>
++#include <wlr/types/wlr_linux_drm_syncobj_v1.h>
+ #include <wlr/types/wlr_presentation_time.h>
+ #include <wlr/util/transform.h>
+ #include "types/wlr_scene.h"
+@@ -181,8 +182,29 @@ static void surface_reconfigure(struct wlr_scene_surface *scene_surface) {
+ 	if (surface->buffer) {
+ 		client_buffer_mark_next_can_damage(surface->buffer);
+ 
+-		wlr_scene_buffer_set_buffer_with_damage(scene_buffer,
+-			&surface->buffer->base, &surface->buffer_damage);
++		struct wlr_linux_drm_syncobj_surface_v1_state *syncobj_surface_state =
++			wlr_linux_drm_syncobj_v1_get_surface_state(surface);
++
++		struct wlr_drm_syncobj_timeline *wait_timeline = NULL;
++		uint64_t wait_point = 0;
++		if (syncobj_surface_state != NULL) {
++			wait_timeline = syncobj_surface_state->acquire_timeline;
++			wait_point = syncobj_surface_state->acquire_point;
++		}
++
++		struct wlr_scene_buffer_set_buffer_options options = {
++			.damage = &surface->buffer_damage,
++			.wait_timeline = wait_timeline,
++			.wait_point = wait_point,
++		};
++		wlr_scene_buffer_set_buffer_with_options(scene_buffer,
++			&surface->buffer->base, &options);
++
++		if (syncobj_surface_state != NULL &&
++				(surface->current.committed & WLR_SURFACE_STATE_BUFFER)) {
++			wlr_linux_drm_syncobj_v1_state_signal_release_with_buffer(syncobj_surface_state,
++				surface->buffer->source);
++		}
+ 	} else {
+ 		wlr_scene_buffer_set_buffer(scene_buffer, NULL);
+ 	}
+diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
+index 6a83bfd0..e2c05130 100644
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -4,6 +4,7 @@
+ #include <string.h>
+ #include <wlr/backend.h>
+ #include <wlr/render/swapchain.h>
++#include <wlr/render/drm_syncobj.h>
+ #include <wlr/render/wlr_renderer.h>
+ #include <wlr/types/wlr_compositor.h>
+ #include <wlr/types/wlr_damage_ring.h>
+@@ -118,6 +119,7 @@ void wlr_scene_node_destroy(struct wlr_scene_node *node) {
+ 		scene_buffer_set_buffer(scene_buffer, NULL);
+ 		scene_buffer_set_texture(scene_buffer, NULL);
+ 		pixman_region32_fini(&scene_buffer->opaque_region);
++		wlr_drm_syncobj_timeline_unref(scene_buffer->wait_timeline);
+ 	} else if (node->type == WLR_SCENE_NODE_TREE) {
+ 		struct wlr_scene_tree *scene_tree = wlr_scene_tree_from_node(node);
+ 
+@@ -699,6 +701,18 @@ static void scene_buffer_set_texture(struct wlr_scene_buffer *scene_buffer,
+ 	}
+ }
+ 
++static void scene_buffer_set_wait_timeline(struct wlr_scene_buffer *scene_buffer,
++		struct wlr_drm_syncobj_timeline *timeline, uint64_t point) {
++	wlr_drm_syncobj_timeline_unref(scene_buffer->wait_timeline);
++	if (timeline != NULL) {
++		scene_buffer->wait_timeline = wlr_drm_syncobj_timeline_ref(timeline);
++		scene_buffer->wait_point = point;
++	} else {
++		scene_buffer->wait_timeline = NULL;
++		scene_buffer->wait_point = 0;
++	}
++}
++
+ struct wlr_scene_buffer *wlr_scene_buffer_create(struct wlr_scene_tree *parent,
+ 		struct wlr_buffer *buffer) {
+ 	struct wlr_scene_buffer *scene_buffer = calloc(1, sizeof(*scene_buffer));
+@@ -724,12 +738,17 @@ struct wlr_scene_buffer *wlr_scene_buffer_create(struct wlr_scene_tree *parent,
+ 	return scene_buffer;
+ }
+ 
+-void wlr_scene_buffer_set_buffer_with_damage(struct wlr_scene_buffer *scene_buffer,
+-		struct wlr_buffer *buffer, const pixman_region32_t *damage) {
++void wlr_scene_buffer_set_buffer_with_options(struct wlr_scene_buffer *scene_buffer,
++		struct wlr_buffer *buffer, const struct wlr_scene_buffer_set_buffer_options *options) {
++	const struct wlr_scene_buffer_set_buffer_options default_options = {0};
++	if (options == NULL) {
++		options = &default_options;
++	}
++
+ 	// specifying a region for a NULL buffer doesn't make sense. We need to know
+ 	// about the buffer to scale the buffer local coordinates down to scene
+ 	// coordinates.
+-	assert(buffer || !damage);
++	assert(buffer || !options->damage);
+ 
+ 	bool mapped = buffer != NULL;
+ 	bool prev_mapped = scene_buffer->buffer != NULL || scene_buffer->texture != NULL;
+@@ -750,6 +769,8 @@ void wlr_scene_buffer_set_buffer_with_damage(struct wlr_scene_buffer *scene_buff
+ 
+ 	scene_buffer_set_buffer(scene_buffer, buffer);
+ 	scene_buffer_set_texture(scene_buffer, NULL);
++	scene_buffer_set_wait_timeline(scene_buffer,
++		options->wait_timeline, options->wait_point);
+ 
+ 	if (update) {
+ 		scene_node_update(&scene_buffer->node, NULL);
+@@ -765,6 +786,7 @@ void wlr_scene_buffer_set_buffer_with_damage(struct wlr_scene_buffer *scene_buff
+ 
+ 	pixman_region32_t fallback_damage;
+ 	pixman_region32_init_rect(&fallback_damage, 0, 0, buffer->width, buffer->height);
++	const pixman_region32_t *damage = options->damage;
+ 	if (!damage) {
+ 		damage = &fallback_damage;
+ 	}
+@@ -846,9 +868,17 @@ void wlr_scene_buffer_set_buffer_with_damage(struct wlr_scene_buffer *scene_buff
+ 	pixman_region32_fini(&fallback_damage);
+ }
+ 
++void wlr_scene_buffer_set_buffer_with_damage(struct wlr_scene_buffer *scene_buffer,
++		struct wlr_buffer *buffer, const pixman_region32_t *damage) {
++	const struct wlr_scene_buffer_set_buffer_options options = {
++		.damage = damage,
++	};
++	wlr_scene_buffer_set_buffer_with_options(scene_buffer, buffer, &options);
++}
++
+ void wlr_scene_buffer_set_buffer(struct wlr_scene_buffer *scene_buffer,
+ 		struct wlr_buffer *buffer)  {
+-	wlr_scene_buffer_set_buffer_with_damage(scene_buffer, buffer, NULL);
++	wlr_scene_buffer_set_buffer_with_options(scene_buffer, buffer, NULL);
+ }
+ 
+ void scene_node_update_whole(struct wlr_scene_node *node) {
+@@ -1337,6 +1367,8 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
+ 			.blend_mode = !data->output->scene->calculate_visibility ||
+ 					pixman_region32_not_empty(&opaque) ?
+ 				WLR_RENDER_BLEND_MODE_PREMULTIPLIED : WLR_RENDER_BLEND_MODE_NONE,
++			.wait_timeline = scene_buffer->wait_timeline,
++			.wait_point = scene_buffer->wait_point,
+ 		});
+ 
+ 		struct wlr_scene_output_sample_event sample_event = {
+@@ -1491,6 +1523,14 @@ struct wlr_scene_output *wlr_scene_output_create(struct wlr_scene *scene,
+ 		prev_output_link = &current_output->link;
+ 	}
+ 
++	int drm_fd = wlr_backend_get_drm_fd(output->backend);
++	if (drm_fd >= 0 && output->timeline && output->renderer != NULL && output->renderer->features.timeline) {
++		scene_output->in_timeline = wlr_drm_syncobj_timeline_create(drm_fd);
++		if (scene_output->in_timeline == NULL) {
++			return NULL;
++		}
++	}
++
+ 	scene_output->index = prev_output_index + 1;
+ 	assert(scene_output->index < 64);
+ 	wl_list_insert(prev_output_link, &scene_output->link);
+@@ -1539,7 +1579,7 @@ void wlr_scene_output_destroy(struct wlr_scene_output *scene_output) {
+ 	wl_list_remove(&scene_output->output_commit.link);
+ 	wl_list_remove(&scene_output->output_damage.link);
+ 	wl_list_remove(&scene_output->output_needs_frame.link);
+-
++	wlr_drm_syncobj_timeline_unref(scene_output->in_timeline);
+ 	wl_array_release(&scene_output->render_list);
+ 	free(scene_output);
+ }
+@@ -1747,6 +1787,9 @@ static bool scene_entry_try_direct_scanout(struct render_list_entry *entry,
+ 	}
+ 
+ 	wlr_output_state_set_buffer(&pending, buffer->buffer);
++	if (buffer->wait_timeline != NULL) {
++		wlr_output_state_set_wait_timeline(&pending, buffer->wait_timeline, buffer->wait_point);
++	}
+ 
+ 	if (!wlr_output_test_state(scene_output->output, &pending)) {
+ 		wlr_output_state_finish(&pending);
+@@ -1958,10 +2001,13 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 		timer->pre_render_duration = timespec_to_nsec(&duration);
+ 	}
+ 
++	scene_output->in_point++;
+ 	struct wlr_render_pass *render_pass = wlr_renderer_begin_buffer_pass(output->renderer, buffer,
+ 			&(struct wlr_buffer_pass_options){
+ 		.timer = timer ? timer->render_timer : NULL,
+ 		.color_transform = options->color_transform,
++		.signal_timeline = scene_output->in_timeline,
++		.signal_point = scene_output->in_point,
+ 	});
+ 	if (render_pass == NULL) {
+ 		wlr_buffer_unlock(buffer);
+@@ -2075,6 +2121,11 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 	wlr_output_state_set_buffer(state, buffer);
+ 	wlr_buffer_unlock(buffer);
+ 
++	if (scene_output->in_timeline != NULL) {
++		wlr_output_state_set_wait_timeline(state, scene_output->in_timeline,
++			scene_output->in_point);
++	}
++
+ 	return true;
+ }
+ 
+diff --git a/types/wlr_cursor.c b/types/wlr_cursor.c
+index 77ab2fb7..a2489fbd 100644
+--- a/types/wlr_cursor.c
++++ b/types/wlr_cursor.c
+@@ -7,6 +7,7 @@
+ #include <wlr/types/wlr_cursor.h>
+ #include <wlr/types/wlr_fractional_scale_v1.h>
+ #include <wlr/types/wlr_input_device.h>
++#include <wlr/types/wlr_linux_drm_syncobj_v1.h>
+ #include <wlr/types/wlr_output_layout.h>
+ #include <wlr/types/wlr_output.h>
+ #include <wlr/types/wlr_pointer.h>
+@@ -534,7 +535,7 @@ static void cursor_output_cursor_update(struct wlr_cursor_output_cursor *output_
+ 
+ 		output_cursor_set_texture(output_cursor->output_cursor, texture, true,
+ 			&src_box, dst_width, dst_height, WL_OUTPUT_TRANSFORM_NORMAL,
+-			hotspot_x, hotspot_y);
++			hotspot_x, hotspot_y, NULL, 0);
+ 	} else if (cur->state->surface != NULL) {
+ 		struct wlr_surface *surface = cur->state->surface;
+ 
+@@ -547,9 +548,24 @@ static void cursor_output_cursor_update(struct wlr_cursor_output_cursor *output_
+ 		int dst_width = surface->current.width;
+ 		int dst_height = surface->current.height;
+ 
++		struct wlr_linux_drm_syncobj_surface_v1_state *syncobj_surface_state =
++			wlr_linux_drm_syncobj_v1_get_surface_state(surface);
++		struct wlr_drm_syncobj_timeline *wait_timeline = NULL;
++		uint64_t wait_point = 0;
++		if (syncobj_surface_state != NULL) {
++			wait_timeline = syncobj_surface_state->acquire_timeline;
++			wait_point = syncobj_surface_state->acquire_point;
++		}
++
+ 		output_cursor_set_texture(output_cursor->output_cursor, texture, false,
+ 			&src_box, dst_width, dst_height, surface->current.transform,
+-			hotspot_x, hotspot_y);
++			hotspot_x, hotspot_y, wait_timeline, wait_point);
++
++		if (syncobj_surface_state != NULL && surface->buffer != NULL &&
++				(surface->current.committed & WLR_SURFACE_STATE_BUFFER)) {
++			wlr_linux_drm_syncobj_v1_state_signal_release_with_buffer(syncobj_surface_state,
++				&surface->buffer->base);
++		}
+ 
+ 		if (output_cursor->output_cursor->visible) {
+ 			wlr_surface_send_enter(surface, output);
+diff --git a/types/wlr_linux_drm_syncobj_v1.c b/types/wlr_linux_drm_syncobj_v1.c
+index 336c48bc..0713bcce 100644
+--- a/types/wlr_linux_drm_syncobj_v1.c
++++ b/types/wlr_linux_drm_syncobj_v1.c
+@@ -469,3 +469,46 @@ wlr_linux_drm_syncobj_v1_get_surface_state(struct wlr_surface *wlr_surface) {
+ 	}
+ 	return &surface->current;
+ }
++
++struct release_signaller {
++	struct wlr_drm_syncobj_timeline *timeline;
++	uint64_t point;
++	struct wl_listener buffer_release;
++};
++
++static void release_signaller_handle_buffer_release(struct wl_listener *listener, void *data) {
++	struct release_signaller *signaller = wl_container_of(listener, signaller, buffer_release);
++
++	if (drmSyncobjTimelineSignal(signaller->timeline->drm_fd, &signaller->timeline->handle,
++			&signaller->point, 1) != 0) {
++		wlr_log(WLR_ERROR, "drmSyncobjTimelineSignal() failed");
++	}
++
++	wlr_drm_syncobj_timeline_unref(signaller->timeline);
++	wl_list_remove(&signaller->buffer_release.link);
++	free(signaller);
++}
++
++bool wlr_linux_drm_syncobj_v1_state_signal_release_with_buffer(
++		struct wlr_linux_drm_syncobj_surface_v1_state *state, struct wlr_buffer *buffer) {
++	assert(buffer->n_locks > 0);
++	if (state->release_timeline == NULL) {
++		// This can happen if an existing surface with a buffer has a
++		// syncobj_surface_v1_state created but no new buffer with release
++		// timeline committed.
++		return true;
++	}
++
++	struct release_signaller *signaller = calloc(1, sizeof(*signaller));
++	if (signaller == NULL) {
++		return false;
++	}
++
++	signaller->timeline = wlr_drm_syncobj_timeline_ref(state->release_timeline);
++	signaller->point = state->release_point;
++
++	signaller->buffer_release.notify = release_signaller_handle_buffer_release;
++	wl_signal_add(&buffer->events.release, &signaller->buffer_release);
++
++	return true;
++}

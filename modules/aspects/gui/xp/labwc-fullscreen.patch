@@ -1,0 +1,190 @@
+diff --git a/include/xwayland-scale.h b/include/xwayland-scale.h
+index ba09727..b05c43d 100644
+--- a/include/xwayland-scale.h
++++ b/include/xwayland-scale.h
+@@ -17,6 +17,7 @@
+ #include <wlr/util/box.h>
+ 
+ struct server;
++struct view;
+ struct wl_global;
+ struct wlr_scene_surface;
+ struct wlr_scene_tree;
+@@ -38,6 +39,7 @@ struct xwayland_slices {
+ 	struct wlr_surface *surface;
+ 	struct xwayland_slice slice[XWAYLAND_MAX_SLICES];
+ 	int count;
++	struct wlr_box cutout;
+ };
+ 
+ void xwayland_scale_init(struct server *server);
+@@ -70,6 +72,8 @@ void xwayland_slices_show(struct server *server, struct xwayland_slices *slices,
+ 	struct wlr_scene_tree *tree, struct wlr_surface *surface, const struct wlr_box *xbox,
+ 	int origin_x, int origin_y);
+ void xwayland_slices_clear(struct xwayland_slices *slices);
++/* The client area of an XP frame, in frame-relative X pixels. */
++void xwayland_frame_cutout(struct view *view, const struct wlr_box *cutout);
+ /*
+  * An X window's bounding shape (X's SHAPE extension), in window coordinates:
+  * Xwayland shows the whole window, the slices only this part. NULL: none.
+diff --git a/src/output.c b/src/output.c
+index 479454e..4d40b96 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -137,6 +137,11 @@ handle_frame_timer(void *data)
+ static bool
+ output_frame_too_soon(struct output *output, const struct timespec *now)
+ {
++	/* A DRM page flip already paces the next frame. Deferring it again
++	 * can miss the following vertical blank under GPU load. */
++	if (wlr_output_is_drm(output->wlr_output)) {
++		return false;
++	}
+ 	int refresh = output->wlr_output->refresh; /* mHz */
+ 	if (refresh <= 0 || (!output->last_frame.tv_sec && !output->last_frame.tv_nsec)
+ 			|| output_get_tearing_allowance(output)) {
+diff --git a/src/view.c b/src/view.c
+index 906c3e6..f1408fa 100644
+--- a/src/view.c
++++ b/src/view.c
+@@ -1711,6 +1711,7 @@ set_fullscreen(struct view *view, bool fullscreen)
+ 
+ 	view->fullscreen = fullscreen;
+ 	wl_signal_emit_mutable(&view->events.fullscreened, NULL);
++	win4wine_changed();
+ 
+ 	/* Re-show decorations when no longer fullscreen */
+ 	if (!fullscreen && view->ssd_enabled) {
+diff --git a/src/win4wine.c b/src/win4wine.c
+index 115ed1f..a8a860b 100644
+--- a/src/win4wine.c
++++ b/src/win4wine.c
+@@ -326,6 +326,15 @@ is_native(struct view *view)
+ 	return win4wine_kind(view) == WIN4WINE_NATIVE;
+ }
+ 
++static bool
++is_fullscreen(struct view *view)
++{
++	return view && view->mapped && !view->minimized && (view->fullscreen
++		|| (view->type == LAB_XWAYLAND_VIEW && xwayland_surface_from_view(view)->fullscreen));
++}
++
++static bool is_xp_dimmed_screen(struct view *view);
++
+ /* A native window that is no other window's dialog: it gets a frame and a task */
+ static bool
+ is_native_task(struct view *view)
+@@ -1170,6 +1177,9 @@ place_frame(struct view *view)
+ 	}
+ 	struct wlr_box xbox;
+ 	x_geometry(view, &xbox);
++	/* Draw the XP frame around the client without filling behind its alpha. */
++	struct wlr_box cutout = {data->extents[0], data->extents[2], xbox.width, xbox.height};
++	xwayland_frame_cutout(data->frame, &cutout);
+ 	xbox.x -= data->extents[0];
+ 	xbox.y -= data->extents[2];
+ 	xbox.width += data->extents[0] + data->extents[1];
+@@ -1451,11 +1463,34 @@ pair_frames(void)
+ 		}
+ 		struct view *native = native_of_frame(view);
+ 		struct win4wine_view *ndata = data_of(native);
+-		bool shown = native && native->mapped && !native->minimized && ndata->frame_ready;
++		bool shown = native && native->mapped && !native->minimized && ndata->frame_ready
++			&& !is_fullscreen(native);
+ 		wlr_scene_node_set_enabled(&view->scene_tree->node, view->mapped && shown);
+ 	}
+ }
+ 
++static void
++update_docks(void)
++{
++	struct view *active = w.server->active_view;
++	enum win4wine_kind kind = win4wine_kind(active);
++	/* Progman fills the screen and advertises fullscreen too. */
++	bool fullscreen = is_fullscreen(active)
++		&& (kind == WIN4WINE_NATIVE
++			|| (kind == WIN4WINE_WINE && !is_xp_dimmed_screen(active)));
++	struct view *view;
++	wl_list_for_each(view, &w.server->views, link) {
++		if (win4wine_kind(view) != WIN4WINE_DOCK || !view->mapped || view->minimized) {
++			continue;
++		}
++		struct wlr_box overlap;
++		bool covered = fullscreen
++			&& wlr_box_intersection(&overlap, &view->current, &active->current)
++			&& wlr_box_equal(&overlap, &view->current);
++		wlr_scene_node_set_enabled(&view->scene_tree->node, !covered);
++	}
++}
++
+ 
+ void
+ win4wine_focus_changed(struct wlr_surface *surface)
+@@ -1701,6 +1729,7 @@ sync_now(void *unused)
+ 	write_windows();
+ 	read_frames();
+ 	pair_frames();
++	update_docks();
+ 	write_geometry();
+ 	write_tiled();
+ 	activate_frame();
+diff --git a/src/xwayland-scale.c b/src/xwayland-scale.c
+index 5616153..f6c1c2d 100644
+--- a/src/xwayland-scale.c
++++ b/src/xwayland-scale.c
+@@ -331,12 +331,40 @@ static void
+ apply_shape(struct xwayland_slices *slices, uint32_t window)
+ {
+ 	struct shape *shape = window ? shape_of(window) : NULL;
++	const pixman_region32_t *region = shape ? &shape->region : NULL;
++	pixman_region32_t frame;
++	bool cutout = slices->surface && !wlr_box_empty(&slices->cutout);
++	if (cutout) {
++		pixman_region32_t client_area;
++		pixman_region32_init_rect(&client_area, slices->cutout.x, slices->cutout.y,
++			slices->cutout.width, slices->cutout.height);
++		pixman_region32_init_rect(&frame, 0, 0, slices->surface->current.width,
++			slices->surface->current.height);
++		pixman_region32_subtract(&frame, &frame, &client_area);
++		pixman_region32_fini(&client_area);
++		if (region) {
++			pixman_region32_intersect(&frame, &frame, region);
++		}
++		region = &frame;
++	}
+ 	for (int i = 0; i < slices->count; i++) {
+ 		if (slices->slice[i].scene_surface) {
+-			wlr_scene_surface_set_shape(slices->slice[i].scene_surface,
+-				shape ? &shape->region : NULL);
++			wlr_scene_surface_set_shape(slices->slice[i].scene_surface, region);
+ 		}
+ 	}
++	if (cutout) {
++		pixman_region32_fini(&frame);
++	}
++}
++
++void
++xwayland_frame_cutout(struct view *view, const struct wlr_box *cutout)
++{
++	struct xwayland_view *xview = wl_container_of(view, xview, base);
++	if (!wlr_box_equal(&xview->slices.cutout, cutout)) {
++		xview->slices.cutout = *cutout;
++		apply_shape(&xview->slices, xview->xwayland_surface->window_id);
++	}
+ }
+ 
+ /* Apply WINDOW's shape again; false if no mapped window has that id */
+diff --git a/src/xwayland.c b/src/xwayland.c
+index 7eda298..857428d 100644
+--- a/src/xwayland.c
++++ b/src/xwayland.c
+@@ -551,6 +551,7 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
+ 	bool fullscreen = xwayland_surface_from_view(view)->fullscreen;
+ 	/* win4wine: Wine sizes a fullscreen window itself (it may span outputs) */
+ 	if (win4wine_client_maximizes(view)) {
++		win4wine_changed();
+ 		return;
+ 	}
+ 	if (!view->mapped) {

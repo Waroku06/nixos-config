@@ -1,0 +1,123 @@
+diff --git a/include/xwayland.h b/include/xwayland.h
+index 28f2d56..ae03bda 100644
+--- a/include/xwayland.h
++++ b/include/xwayland.h
+@@ -72,6 +72,7 @@ struct xwayland_view {
+ 	struct wl_listener set_decorations;
+ 	struct wl_listener set_override_redirect;
+ 	struct wl_listener set_strut_partial;
++	struct wl_listener set_emulated_mode;
+ 	struct wl_listener set_window_type;
+ 	struct wl_listener map_request;
+ 
+diff --git a/src/xwayland-scale.c b/src/xwayland-scale.c
+index f6c1c2d..d02b66d 100644
+--- a/src/xwayland-scale.c
++++ b/src/xwayland-scale.c
+@@ -15,6 +15,7 @@
+ #include "labwc.h"
+ #include "view.h"
+ #include "xwayland.h"
++#include <wlr/util/region.h>
+ #include "xwayland-scale.h"
+ #include "xdg-output-unstable-v1-protocol.h"
+ 
+@@ -347,11 +348,27 @@ apply_shape(struct xwayland_slices *slices, uint32_t window)
+ 		}
+ 		region = &frame;
+ 	}
++	pixman_region32_t viewport_shape;
++	struct wlr_xwayland_surface *xsurface = slices->surface
++		? wlr_xwayland_surface_try_from_wlr_surface(slices->surface) : NULL;
++	bool scaled = region && !cutout && xsurface && xsurface->width && xsurface->height
++		&& slices->surface->current.viewport.has_dst;
++	if (scaled) {
++		/* The X shape is in window pixels. The scene sees the viewport destination. */
++		pixman_region32_init(&viewport_shape);
++		wlr_region_scale_xy(&viewport_shape, region,
++			(float)slices->surface->current.width / xsurface->width,
++			(float)slices->surface->current.height / xsurface->height);
++		region = &viewport_shape;
++	}
+ 	for (int i = 0; i < slices->count; i++) {
+ 		if (slices->slice[i].scene_surface) {
+ 			wlr_scene_surface_set_shape(slices->slice[i].scene_surface, region);
+ 		}
+ 	}
++	if (scaled) {
++		pixman_region32_fini(&viewport_shape);
++	}
+ 	if (cutout) {
+ 		pixman_region32_fini(&frame);
+ 	}
+diff --git a/src/xwayland.c b/src/xwayland.c
+index 857428d..7a92b6e 100644
+--- a/src/xwayland.c
++++ b/src/xwayland.c
+@@ -225,8 +225,13 @@ update_slices(struct view *view)
+ 	struct xwayland_view *xview = xwayland_view_from_view(view);
+ 	struct wlr_xwayland_surface *xsurface = xview->xwayland_surface;
+ 	struct wlr_box xbox = {xsurface->x, xsurface->y, xsurface->width, xsurface->height};
+-	if (wlr_box_empty(&xbox) || view->surface->current.width != xbox.width
+-			|| view->surface->current.height != xbox.height) {
++	const struct wlr_surface_state *state = &view->surface->current;
++	if (state->viewport.has_dst) {
++		/* Xwayland's RandR emulation scales its buffer to the output. */
++		xbox.width = state->width;
++		xbox.height = state->height;
++	}
++	if (wlr_box_empty(&xbox) || state->width != xbox.width || state->height != xbox.height) {
+ 		return;
+ 	}
+ 	xwayland_slices_show(view->server, &xview->slices, view->content_tree,
+@@ -369,6 +374,7 @@ handle_destroy(struct wl_listener *listener, void *data)
+ 	wl_list_remove(&xwayland_view->set_decorations.link);
+ 	wl_list_remove(&xwayland_view->set_override_redirect.link);
+ 	wl_list_remove(&xwayland_view->set_strut_partial.link);
++	wl_list_remove(&xwayland_view->set_emulated_mode.link);
+ 	wl_list_remove(&xwayland_view->set_window_type.link);
+ 	wl_list_remove(&xwayland_view->map_request.link);
+ 
+@@ -386,8 +392,15 @@ xwayland_view_configure(struct view *view, struct wlr_box geo)
+ 	} else {
+ 		xwayland_scale_to_x(view->server, &geo, &xbox);
+ 	}
+-	wlr_xwayland_surface_configure(xwayland_surface_from_view(view),
+-		xbox.x, xbox.y, xbox.width, xbox.height);
++	struct wlr_xwayland_surface *xsurface = xwayland_surface_from_view(view);
++	uint16_t width, height;
++	/* Xwayland sets up its viewport when the window matches the emulated mode. */
++	if (view->fullscreen && wlr_xwayland_surface_get_emulated_mode(xsurface,
++			xbox.x, xbox.y, &width, &height)) {
++		xbox.width = width;
++		xbox.height = height;
++	}
++	wlr_xwayland_surface_configure(xsurface, xbox.x, xbox.y, xbox.width, xbox.height);
+ 	/*
+ 	 * For unknown reasons, XWayland surfaces that are completely
+ 	 * offscreen seem not to generate commit events. In rare cases,
+@@ -438,6 +451,16 @@ xwayland_view_configure_x(struct view *view, const struct wlr_box *xbox)
+ 	xwayland_view_configure(view, box);
+ }
+ 
++static void
++handle_set_emulated_mode(struct wl_listener *listener, void *data)
++{
++	struct xwayland_view *xview = wl_container_of(listener, xview, set_emulated_mode);
++	struct view *view = &xview->base;
++	if (view->fullscreen && !wlr_box_empty(&view->pending)) {
++		xwayland_view_configure(view, view->pending);
++	}
++}
++
+ static void
+ handle_request_configure(struct wl_listener *listener, void *data)
+ {
+@@ -1148,6 +1171,7 @@ xwayland_view_create(struct server *server,
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, set_decorations);
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, set_override_redirect);
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, set_strut_partial);
++	CONNECT_SIGNAL(xsurface, xwayland_view, set_emulated_mode);
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, set_window_type);
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, map_request);
+ 

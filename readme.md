@@ -1,7 +1,7 @@
 # 基本信息
 这是我的 NixOS 个人配置仓库。
 
-此配置使用 KDE Plasma 桌面环境，使用[`Den`](https://github.com/denful/den)维护配置，提供[`disko`](https://github.com/nix-community/disko)配置进行声明式硬盘分区，以及[`preservation`](https://github.com/nix-community/preservation)配置保持系统无状态。软件源主要使用[`unstable`](https://github.com/nixos/nixpkgs/tree/nixos-unstable)分支，也有最新的[`stable`](https://github.com/nixos/nixpkgs/tree/nixos-26.05)分支、[`nixpkgs-unstable`](https://github.com/nixos/nixpkgs/tree/nixpkgs-unstable)分支、以及[`nixos-unstable-small`](https://github.com/NixOS/nixpkgs/tree/nixos-unstable-small)分支可选。
+此配置使用 [`KDE Plasma`](https://github.com/kde/plasma-desktop) 和 [`XP-Shell`](https://github.com/mikuta0407/win4wine) 桌面环境，使用[`Den`](https://github.com/denful/den)维护配置，提供[`disko`](https://github.com/nix-community/disko)配置进行声明式硬盘分区，以及[`preservation`](https://github.com/nix-community/preservation)配置保持系统无状态。软件源主要使用[`unstable`](https://github.com/nixos/nixpkgs/tree/nixos-unstable)分支，也有最新的[`stable`](https://github.com/nixos/nixpkgs/tree/nixos-26.05)分支、[`nixpkgs-unstable`](https://github.com/nixos/nixpkgs/tree/nixpkgs-unstable)分支、以及[`nixos-unstable-small`](https://github.com/NixOS/nixpkgs/tree/nixos-unstable-small)分支可选。
 
 此配置为自用，或许可以面向没有开发工作并且轻度使用电脑的桌面端用户。
 
@@ -14,11 +14,22 @@
 
 关于如何安装，可以参考 [NixOS 安装指南](https://github.com/Waroku06/nixos-config/wiki/NixOS-%E5%AE%89%E8%A3%85%E6%8C%87%E5%8D%97)。
 
+# 桌面快捷键
+
+启用 XP-Shell 后，登录界面和桌面可用以下快捷键。
+
+| 场景 | 快捷键 | 功能 |
+| --- | --- | --- |
+| 登录界面 | `F1` | 打开会话选择菜单，可选择 Plasma、Windows XP 桌面（Wayland）或 Windows XP 桌面（X11） |
+| XP-Shell（Wayland / X11） | `Ctrl+Alt+V` | 打开剪贴板历史，选择条目后用 `Ctrl+V` 粘贴 |
+| Plasma、XP-Shell（Wayland / X11） | `Print` | 打开 Flameshot 区域截图 |
+| Plasma | `Meta+Shift+S` | 打开 Flameshot 区域截图 |
+
 # (自用) 一些手动设置
 以下是我懒得写、或者我不会写的配置，以及某些应用的手动配置，需要手动操作：
 
 1. 打开 OBS Studio，设置**原生分辨率**而不是 1080P. 在 设置/输出 先把简单改为**高级**，然后在录制那一栏把编码器改为 **x264**。
-2. 配置 Wine：确认自己的代理可用，然后打开终端，输入 winetricks，在里面安装 cjkfonts。进入 winecfg，在函数库那一栏的新增函数库顶替里输入 ddraw，点击添加，确保是原装先于内建。
+2. 配置 Wine：确认自己的代理可用，然后打开终端，输入 winetricks，在里面安装 cjkfonts。
 
 # 参考资料
 [Ryan Yin, NixOS & Flakes Book](https://nixos-and-flakes.thiscute.world/zh/)

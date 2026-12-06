@@ -22,10 +22,16 @@
   pam,
   libxkbcommon,
   _7zz,
+  brightnessctl,
   cabextract,
+  cliphist,
+  copyq,
   coreutils,
   curl,
   findutils,
+  flameshot,
+  fuzzel,
+  pavucontrol,
   util-linux,
   xvfb-run,
   xterm,
@@ -33,17 +39,17 @@
   xsetroot,
   xsettingsd,
   wlr-randr,
+  wireplumber,
   wl-clipboard,
-  grim,
-  slurp,
   xclip,
-  maim,
+  picom,
   dbus,
   xdg-utils,
   xdg-user-dirs,
   kitty,
   kdePackages,
   writeText,
+  writeTextDir,
   waylandSettings ? { },
 }:
 let
@@ -57,6 +63,10 @@ let
   wine = callPackage ./_wine.nix { inherit win4wineSrc; };
   labwc = callPackage ./_labwc.nix { inherit win4wineSrc; };
   mingw = pkgsCross.mingw-msvcrt-i686.buildPackages;
+  cursorConfig = writeTextDir "kcminputrc" ''
+    [Mouse]
+    cursorTheme[$i]=win4wine-xp
+  '';
   python = python3.withPackages (
     ps: with ps; [
       pygobject3
@@ -66,10 +76,15 @@ let
   );
   runtimePath = lib.makeBinPath [
     python
+    brightnessctl
     cabextract
+    cliphist
+    copyq
     coreutils
     curl
     findutils
+    fuzzel
+    pavucontrol
     util-linux
     xvfb-run
     xterm
@@ -77,6 +92,9 @@ let
     xsetroot
     xsettingsd
     wlr-randr
+    wireplumber
+    wl-clipboard
+    picom
     dbus
     xdg-utils
     xdg-user-dirs
@@ -93,6 +111,8 @@ stdenv.mkDerivation {
     ./zh-cn.patch
     ./session-fixes.patch
     ./desktop-integration.patch
+    ./desktop-apps.patch
+    ./wayland-desktop.patch
   ];
 
   nativeBuildInputs = [
@@ -118,6 +138,7 @@ stdenv.mkDerivation {
   passthru = {
     inherit wine labwc;
     desktopTools = [
+      cliphist
       wlr-randr
       wl-clipboard
       xclip
@@ -167,14 +188,13 @@ stdenv.mkDerivation {
       --replace-fail '@out@' "$out" \
       --replace-fail '@wine@' "${wine}/bin/wine" \
       --replace-fail '@labwc@' "${labwc}/bin/labwc" \
+      --replace-fail '@cursorConfig@' '${cursorConfig}' \
       --replace-fail '@waylandSettings@' '${writeText "win4wine-wayland.json" (builtins.toJSON waylandSettings)}' \
-      --replace-fail '@grim@' "${grim}/bin/grim" \
-      --replace-fail '@slurp@' "${slurp}/bin/slurp" \
-      --replace-fail '@maim@' "${maim}/bin/maim"
+      --replace-fail '@flameshot@' "${flameshot}/bin/flameshot"
     chmod +x "$runner"
     patchShebangs "$runner"
     makeWrapper "$runner" "$out/bin/win4wine" \
-      --prefix PATH : "$out/libexec/win4wine/bin:${runtimePath}" \
+      --prefix PATH : "$out/bin:$out/libexec/win4wine/bin:${runtimePath}" \
       --prefix GI_TYPELIB_PATH : "$GI_TYPELIB_PATH" \
       --set GDK_PIXBUF_MODULE_FILE "${librsvg}/${gdk-pixbuf.binaryDir}/loaders.cache" \
       --set PYTHONDONTWRITEBYTECODE 1
@@ -188,12 +208,14 @@ stdenv.mkDerivation {
 
     substitute session/xp-shell.desktop "$out/share/xsessions/xp-shell.desktop" \
       --replace-fail 'Exec=/usr/local/bin/xp-shell-session' "Exec=$out/bin/win4wine session" \
-      --replace-fail "TryExec=$out/bin/win4wine session" "TryExec=$out/bin/win4wine"
+      --replace-fail "TryExec=$out/bin/win4wine session" "TryExec=$out/bin/win4wine" \
+      --replace-fail 'DesktopNames=XP-Shell;' 'DesktopNames=XP-Shell-X11;XP-Shell;X-NIXOS-SYSTEMD-AWARE;'
     sed -i '/^Name=/a Name[zh_CN]=Windows XP 桌面（X11）' "$out/share/xsessions/xp-shell.desktop"
     sed -i '/^Comment=/a Comment[zh_CN]=使用 Wine 运行简体中文 Windows XP 桌面' "$out/share/xsessions/xp-shell.desktop"
     substitute session/xp-shell-wayland.desktop "$out/share/wayland-sessions/xp-shell-wayland.desktop" \
       --replace-fail 'Exec=/usr/local/bin/xp-shell-wayland-session' "Exec=$out/bin/win4wine wayland" \
-      --replace-fail "TryExec=$out/bin/win4wine wayland" "TryExec=$out/bin/win4wine"
+      --replace-fail "TryExec=$out/bin/win4wine wayland" "TryExec=$out/bin/win4wine" \
+      --replace-fail 'DesktopNames=XP-Shell;' 'DesktopNames=XP-Shell;X-NIXOS-SYSTEMD-AWARE;'
     sed -i '/^Name=/a Name[zh_CN]=Windows XP 桌面（Wayland）' "$out/share/wayland-sessions/xp-shell-wayland.desktop"
     sed -i '/^Comment=/a Comment[zh_CN]=使用 Wine 运行简体中文 Windows XP 桌面' "$out/share/wayland-sessions/xp-shell-wayland.desktop"
 

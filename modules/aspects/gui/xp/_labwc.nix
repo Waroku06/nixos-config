@@ -102,7 +102,13 @@ stdenv.mkDerivation {
     chmod -R u+w subprojects
     python3 ${win4wineSrc}/wine/patch-state.py . ${win4wineSrc}/wayland/patches/labwc --apply
     python3 ${win4wineSrc}/wine/patch-state.py subprojects/wlroots ${win4wineSrc}/wayland/patches/wlroots --apply
+    patch -d subprojects/wlroots -p1 < ${./wlroots-shaped-opacity.patch}
+    patch -d subprojects/wlroots -p1 < ${./wlroots-explicit-sync.patch}
+    patch -d subprojects/wlroots -p1 < ${./wlroots-xwayland-randr.patch}
+    patch -p1 < ${./labwc-explicit-sync.patch}
     patch -p1 < ${./labwc-xp-dialog-focus.patch}
+    patch -p1 < ${./labwc-fullscreen.patch}
+    patch -p1 < ${./labwc-xwayland-viewport.patch}
   '';
   mesonFlags = [
     "--force-fallback-for=wlroots-0.18,libsfdo-basedir,libsfdo-desktop,libsfdo-icon"

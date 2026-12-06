@@ -22,6 +22,9 @@ usage() {
     cat <<'EOF'
 用法：win4wine [setup [--iso 文件]]
       win4wine display --dpi 数值
+      win4wine brightness [亮度，如 50%]
+      win4wine volume [up|down|mute]
+      win4wine clipboard
       win4wine screenshot
       win4wine greeter-assets 目录
 首次运行会下载简体中文 Windows XP Professional SP3（x86）ISO 并安装 XP Shell。
@@ -184,6 +187,11 @@ session_environment() {
     fi
     export XCURSOR_THEME=win4wine-xp
     export XCURSOR_PATH="$data_home/icons:${XCURSOR_PATH:-$HOME/.icons:/run/current-system/sw/share/icons}"
+    XCURSOR_SIZE=$(PYTHONPATH="$tree/session" python3 -c \
+        'import dpi, sys; print(dpi.cursor_size(dpi.prefix_dpi(sys.argv[1])))' "$prefix")
+    export XCURSOR_SIZE
+    original_config_dirs=${XDG_CONFIG_DIRS:-/etc/xdg}
+    export XDG_CONFIG_DIRS="@cursorConfig@:$original_config_dirs"
     if command -v fcitx5 >/dev/null; then
         export QT_IM_MODULE=fcitx XMODIFIERS=@im=fcitx SDL_IM_MODULE=fcitx
     fi
@@ -191,13 +199,15 @@ session_environment() {
 
 finish_login() {
     local type=$1
-    # LightDM 的会话脚本会导入 XDG_SESSION_ID。另一个桌面已经接管时，保留它的环境。
+    # Make sure the variables still belong to this LightDM login.
     if [[ $(timeout 5 systemctl --user show-environment 2>/dev/null | sed -n 's/^XDG_SESSION_ID=//p') == "$XDG_SESSION_ID" ]]; then
-        timeout 10 systemctl --user stop nixos-fake-graphical-session.target || true
+        timeout 5 systemctl --user --no-block stop nixos-fake-graphical-session.target || true
         timeout 5 dbus-update-activation-environment DISPLAY= XAUTHORITY= WAYLAND_DISPLAY= \
-            XDG_CURRENT_DESKTOP= XDG_SESSION_TYPE= XCURSOR_PATH= XCURSOR_THEME= || true
+            XDG_CURRENT_DESKTOP= XDG_SESSION_DESKTOP= XDG_SESSION_TYPE= XCURSOR_PATH= XCURSOR_THEME= XCURSOR_SIZE= \
+            "XDG_CONFIG_DIRS=$original_config_dirs" || true
         timeout 5 systemctl --user unset-environment DISPLAY XAUTHORITY WAYLAND_DISPLAY \
-            XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XCURSOR_PATH XCURSOR_THEME XDG_SESSION_ID || true
+            XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XCURSOR_PATH XCURSOR_THEME XCURSOR_SIZE XDG_SESSION_ID || true
+        timeout 5 systemctl --user set-environment "XDG_CONFIG_DIRS=$original_config_dirs" || true
     fi
     if [[ $type == wayland ]]; then
         python3 "$tree/session/logoff.py" || true
@@ -205,15 +215,18 @@ finish_login() {
 }
 
 run_login() {
-    local type=$1 desktop=$2
+    local type=$1 desktop=$2 status=0
     shift 2
     if [[ -z ${XDG_SESSION_ID:-} || $(< /proc/self/cgroup) != */session-"$XDG_SESSION_ID".scope ||
-          $(loginctl show-session "$XDG_SESSION_ID" --property=Desktop --value) != "$desktop" ]]; then
+          $(timeout 5 loginctl show-session "$XDG_SESSION_ID" --property=Desktop --value) != "$desktop" ]]; then
         exec "$@"
     fi
     export WIN4WINE_LIGHTDM_SESSION=1
-    trap "finish_login $type" EXIT
-    "$@"
+    # logind owns cleanup when it stops the entire session scope.
+    trap 'exit 143' TERM
+    "$@" || status=$?
+    finish_login "$type"
+    return "$status"
 }
 
 start_shell() {
@@ -231,8 +244,11 @@ start_shell() {
 start_supervisor() {
     if [[ -n ${WIN4WINE_LIGHTDM_SESSION:-} ]]; then
         WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-} XAUTHORITY=${XAUTHORITY:-} \
-            dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP \
-                XDG_SESSION_TYPE WAYLAND_DISPLAY XCURSOR_PATH XCURSOR_THEME || true
+            timeout 5 dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP \
+                XDG_SESSION_DESKTOP XDG_SESSION_TYPE WAYLAND_DISPLAY XCURSOR_PATH XCURSOR_THEME XCURSOR_SIZE XDG_CONFIG_DIRS || true
+        # The desktop file leaves target activation to this session so portals
+        # start with the Xorg or Xwayland display that is ready now.
+        timeout 5 systemctl --user --no-block start nixos-fake-graphical-session.target || true
     fi
     exec python3 "$tree/session/supervisor.py" --config "$config"
 }
@@ -257,6 +273,7 @@ case "$action" in
         ;;
     session)
         session_environment x11
+        export XDG_CURRENT_DESKTOP=XP-Shell-X11:XP-Shell
         export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb NIXOS_OZONE_WL=0
         if command -v fcitx5 >/dev/null; then
             # Kitty 的 X11 后端使用 Fcitx 5 提供的 IBus 接口。
@@ -286,17 +303,37 @@ case "$action" in
         trap stop_wine EXIT
         xvfb-run -a python3 "$tree/prefix/display.py" --dpi "$2"
         ;;
-    screenshot)
-        pictures=$(xdg-user-dir PICTURES)
-        mkdir -p -- "$pictures"
-        filename=$pictures/$(date +'%Y-%m-%d_%H-%M-%S_%N').png
-        if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
-            region=$(@slurp@) || exit
-            @grim@ -g "$region" "$filename"
-        else
-            @maim@ --select "$filename"
+    brightness)
+        case $# in
+            0) exec brightnessctl --class=backlight info ;;
+            1) exec brightnessctl --class=backlight set "$1" ;;
+            *) usage >&2; exit 2 ;;
+        esac
+        ;;
+    volume)
+        [[ $# -le 1 ]] || { usage >&2; exit 2; }
+        case ${1:-} in
+            '') exec wpctl get-volume @DEFAULT_AUDIO_SINK@ ;;
+            up) exec wpctl set-volume --limit 1 @DEFAULT_AUDIO_SINK@ 3%+ ;;
+            down) exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 3%- ;;
+            mute) exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
+            *) usage >&2; exit 2 ;;
+        esac
+        ;;
+    clipboard)
+        [[ $# == 0 ]] || { usage >&2; exit 2; }
+        if [[ ${XDG_SESSION_TYPE:-} == x11 ]]; then
+            exec copyq --session xp-shell toggle
         fi
-        printf '%s\n' "$filename"
+        [[ -n ${WAYLAND_DISPLAY:-} ]] || die '请在 XP 桌面会话中打开剪贴板历史。'
+        selection=$(cliphist list | fuzzel --dmenu --only-match --no-run-if-empty \
+            --with-nth=2.. --prompt '剪贴板历史 › ') || exit
+        [[ -n $selection ]] || exit 0
+        printf '%s\n' "$selection" | cliphist decode | wl-copy
+        ;;
+    screenshot)
+        [[ $# == 0 ]] || { usage >&2; exit 2; }
+        exec @flameshot@ gui
         ;;
     greeter-assets)
         [[ $# == 1 && -d $1 ]] || { usage >&2; exit 2; }

@@ -40,6 +40,8 @@ wine.overrideAttrs (old: {
   postPatch = ''
     python3 ${win4wineSrc}/wine/patch-state.py "$PWD" ${win4wineSrc}/wine/patches --apply
     patch -p1 < ${./wine-z-recycle.patch}
+    patch -p1 < ${./wine-x11-surface-shape.patch}
+    patch -p1 < ${./wine-x11-child-presentation.patch}
   '';
   configureFlags =
     old.configureFlags

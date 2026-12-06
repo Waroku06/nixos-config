@@ -1,0 +1,43 @@
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -668,6 +668,7 @@ struct x11drv_win_data
+     UINT        managed : 1;    /* is window managed? */
+     UINT        embedded : 1;   /* is window an XEMBED client? */
+     UINT        shaped : 1;     /* is window using a custom region shape? */
++    UINT        surface_shape : 1; /* is the window surface responsible for the X shape? */
+     UINT        layered : 1;    /* is window layered and with valid attributes? */
+     UINT        use_alpha : 1;  /* does window use an alpha channel? */
+     UINT        skip_taskbar : 1; /* should window be deleted from taskbar */
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -619,7 +619,7 @@ static void sync_window_region( struct x11drv_win_data *data, HRGN win_region )
+     HRGN hrgn = win_region;
+ 
+     if (!data->whole_window) return;
+-    if (client_side_graphics) return; /* use surface shape instead */
++    if (data->surface_shape) return;
+     data->shaped = FALSE;
+ 
+     if (hrgn == (HRGN)1)  /* hack: win_region == 1 means retrieve region from server */
+@@ -3303,5 +3303,12 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT
+             sync_empty_window_shape( data, surface );
+-        if (data->shaped)
++        if (data->surface_shape && !surface && !IsRectEmpty( &data->rects.window ))
++        {
++            /* An accelerated client window can replace the GDI surface during
++             * fullscreen. Its parent must no longer clip to the old surface. */
++            data->surface_shape = FALSE;
++            sync_window_region( data, (HRGN)1 );
++        }
++        else if (data->shaped)
+         {
+             int old_x_offset = old_rects.window.left - old_rects.visible.left;
+             int old_y_offset = old_rects.window.top - old_rects.visible.top;
+@@ -3315,6 +3323,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT
+         }
+ #endif
+     }
++    data->surface_shape = client_side_graphics && !!surface;
+ 
+     window_set_wm_state( data, get_desired_wm_state( new_style, new_rects ), activate );
+     if (!data->wm_state_serial && data->pending_state.wm_state != WithdrawnState)
