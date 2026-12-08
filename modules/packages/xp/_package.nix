@@ -32,12 +32,15 @@
   flameshot,
   fuzzel,
   pavucontrol,
+  rofi,
   util-linux,
   xvfb-run,
   xterm,
   setxkbmap,
+  xinput,
+  xrandr,
+  xset,
   xsetroot,
-  xsettingsd,
   wlr-randr,
   wireplumber,
   wl-clipboard,
@@ -48,17 +51,15 @@
   xdg-user-dirs,
   kitty,
   kdePackages,
-  writeText,
   writeTextDir,
-  waylandSettings ? { },
 }:
 let
-  version = "0.17.0";
+  version = "0.17.0-unstable-2026-12-08";
   win4wineSrc = fetchFromGitHub {
     owner = "mikuta0407";
     repo = "win4wine";
-    rev = "9989e4f09fc76274c96f1c16f53952796d8db670"; # v0.17.0
-    hash = "sha256-btfOc79xpdtSFp8ShcXVNGV194QUIaXGiuXmJjApZ1w=";
+    rev = "8fd73d15233e63d6c24a3d8a8600b1641f65c6c4";
+    hash = "sha256-HZjesH+PZNyHoPiWHbN2llvxxMilBlaSp6igru9PDgQ=";
   };
   wine = callPackage ./_wine.nix { inherit win4wineSrc; };
   labwc = callPackage ./_labwc.nix { inherit win4wineSrc; };
@@ -85,12 +86,15 @@ let
     findutils
     fuzzel
     pavucontrol
+    rofi
     util-linux
     xvfb-run
     xterm
     setxkbmap
+    xinput
+    xrandr
+    xset
     xsetroot
-    xsettingsd
     wlr-randr
     wireplumber
     wl-clipboard
@@ -172,6 +176,8 @@ stdenv.mkDerivation {
     install -Dm644 LICENSE "$out/share/doc/win4wine/LICENSE"
     substituteInPlace "$tree/wayland/session.sh" \
       --replace-fail 'python3 "$root/session/supervisor.py" "$@"' '"$root/../../libexec/win4wine/run" _wayland-session'
+    substituteInPlace "$tree/session/settings.py" \
+      --replace-fail '/usr/bin/env python3' '${python}/bin/python3'
     patchShebangs "$tree/wayland/session.sh"
     # 锁屏通过 dlopen 加载 PAM 与 xkbcommon。
     wrapProgram "$tree/.local/bridge/xp-lock" \
@@ -189,7 +195,6 @@ stdenv.mkDerivation {
       --replace-fail '@wine@' "${wine}/bin/wine" \
       --replace-fail '@labwc@' "${labwc}/bin/labwc" \
       --replace-fail '@cursorConfig@' '${cursorConfig}' \
-      --replace-fail '@waylandSettings@' '${writeText "win4wine-wayland.json" (builtins.toJSON waylandSettings)}' \
       --replace-fail '@flameshot@' "${flameshot}/bin/flameshot"
     chmod +x "$runner"
     patchShebangs "$runner"

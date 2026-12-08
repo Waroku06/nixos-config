@@ -109,6 +109,7 @@ stdenv.mkDerivation {
     patch -p1 < ${./labwc-xp-dialog-focus.patch}
     patch -p1 < ${./labwc-fullscreen.patch}
     patch -p1 < ${./labwc-xwayland-viewport.patch}
+    patch -p1 < ${./labwc-xp-dialog-background.patch}
   '';
   mesonFlags = [
     "--force-fallback-for=wlroots-0.18,libsfdo-basedir,libsfdo-desktop,libsfdo-icon"

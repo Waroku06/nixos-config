@@ -1,4 +1,4 @@
-{ lib, ... }:
+{ inputs, lib, ... }:
 let
   waylandSettings = {
     disable_touchscreen = false;
@@ -7,18 +7,10 @@ let
   };
 in
 {
-  perSystem =
-    { pkgs, system, ... }:
-    {
-      packages = lib.optionalAttrs (system == "x86_64-linux") {
-        win4wine = pkgs.callPackage ./_package.nix { inherit waylandSettings; };
-      };
-    };
-
   den.ful.gui.xp.nixos =
     { pkgs, ... }:
     let
-      win4wine = pkgs.callPackage ./_package.nix { inherit waylandSettings; };
+      win4wine = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.win4wine;
     in
     {
       environment.systemPackages = [ win4wine ] ++ win4wine.desktopTools;
@@ -75,6 +67,7 @@ in
         auth include login
         account include login
       '';
+      environment.etc."win4wine/wayland.json".text = builtins.toJSON waylandSettings;
       environment.etc."win4wine/greeter.json".text = builtins.toJSON {
         assets = "/var/lib/win4wine/greeter";
         fallback = "${pkgs.lightdm-gtk-greeter}/bin/lightdm-gtk-greeter";

@@ -16,11 +16,14 @@
 
 # 桌面快捷键
 
-启用 XP-Shell 后，登录界面和桌面可用以下快捷键。
+安装与打包详情见 [XP-Shell 文档](modules/packages/xp/readme.md)。
 
 | 场景 | 快捷键 | 功能 |
 | --- | --- | --- |
 | 登录界面 | `F1` | 打开会话选择菜单，可选择 Plasma、Windows XP 桌面（Wayland）或 Windows XP 桌面（X11） |
+| Plasma、XP-Shell（Wayland / X11） | `Ctrl+Alt+T` | 打开 Kitty |
+| Plasma、XP-Shell（Wayland） | `Ctrl+Alt+P` | 打开 Fuzzel 应用启动器 |
+| XP-Shell（X11） | `Ctrl+Alt+P` | 打开 Rofi 应用启动器 |
 | XP-Shell（Wayland / X11） | `Ctrl+Alt+V` | 打开剪贴板历史，选择条目后用 `Ctrl+V` 粘贴 |
 | Plasma、XP-Shell（Wayland / X11） | `Print` | 打开 Flameshot 区域截图 |
 | Plasma | `Meta+Shift+S` | 打开 Flameshot 区域截图 |

@@ -24,6 +24,8 @@ usage() {
       win4wine display --dpi 数值
       win4wine brightness [亮度，如 50%]
       win4wine volume [up|down|mute]
+      win4wine terminal [命令 [参数…]]
+      win4wine launcher
       win4wine clipboard
       win4wine screenshot
       win4wine greeter-assets 目录
@@ -285,7 +287,9 @@ case "$action" in
         session_environment wayland
         unset DISPLAY XAUTHORITY GTK_IM_MODULE GLFW_IM_MODULE
         export GDK_BACKEND=wayland,x11 QT_QPA_PLATFORM='wayland;xcb' NIXOS_OZONE_WL=1
-        export WIN4WINE_WAYLAND_CONFIG=@waylandSettings@
+        if [[ -r /etc/win4wine/wayland.json ]]; then
+            export WIN4WINE_WAYLAND_CONFIG=/etc/win4wine/wayland.json
+        fi
         run_login wayland xp-shell-wayland "$tree/wayland/session.sh" "$labwc" --config "$config"
         ;;
     _x11-session|_wayland-session)
@@ -319,6 +323,22 @@ case "$action" in
             mute) exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
             *) usage >&2; exit 2 ;;
         esac
+        ;;
+    terminal)
+        if [[ ${XDG_SESSION_TYPE:-} == wayland && -n ${WAYLAND_DISPLAY:-} ]]; then
+            # labwc's shortcuts run outside the Wine supervisor's environment.
+            # Start Kitty through the same bridge as Explorer to inherit the session's Wine.
+            exec win4wine-wine --shell xp 'C:\xp\bin\linux-launch.exe' kitty "$@"
+        fi
+        exec env -u WINEDEBUG -u FONTCONFIG_FILE -u LC_ALL -u LC_CTYPE kitty "$@"
+        ;;
+    launcher)
+        [[ $# == 0 ]] || { usage >&2; exit 2; }
+        if [[ ${XDG_SESSION_TYPE:-} == x11 ]]; then
+            exec env -u WINEDEBUG -u FONTCONFIG_FILE -u LC_ALL -u LC_CTYPE rofi -show drun -terminal kitty
+        fi
+        [[ -n ${WAYLAND_DISPLAY:-} ]] || die '请在 XP 桌面会话中打开应用启动器。'
+        exec fuzzel --terminal 'win4wine terminal'
         ;;
     clipboard)
         [[ $# == 0 ]] || { usage >&2; exit 2; }

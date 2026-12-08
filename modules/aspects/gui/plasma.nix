@@ -24,6 +24,17 @@ in
       {
         imports = [ inputs.plasma-manager.homeModules.plasma-manager ];
 
+        home.packages = [ pkgs.fuzzel ];
+        xdg.desktopEntries.fuzzel = {
+          name = "Fuzzel";
+          genericName = "应用启动器";
+          # 按 KWin 的输出缩放设置字号，虚拟输出可能没有有效的物理尺寸。
+          exec = "${pkgs.fuzzel}/bin/fuzzel --dpi-aware=no --terminal ${pkgs.kitty}/bin/kitty";
+          icon = "system-search";
+          categories = [ "Utility" ];
+          settings.OnlyShowIn = "KDE;";
+        };
+
         xdg.dataFile."kglobalaccel/org.flameshot.Flameshot.desktop".source =
           "${pkgs.flameshot}/share/applications/org.flameshot.Flameshot.desktop";
 
@@ -33,6 +44,9 @@ in
           shortcuts = {
             "services/kitty.desktop"._launch = "Ctrl+Alt+T";
             "services/org.kde.konsole.desktop"._launch = [ ];
+            "services/fuzzel.desktop"._launch = "Ctrl+Alt+P";
+            # 释放 QQ 通过全局快捷键 portal 注册的 Ctrl+Alt+P。
+            linuxqq-wayland-fix."510364A0B53559D18B4364E3C0201275-Ctrl+Alt+P" = [ ];
             "services/org.flameshot.Flameshot.desktop".Capture = [
               "Print"
               "Meta+Shift+S"

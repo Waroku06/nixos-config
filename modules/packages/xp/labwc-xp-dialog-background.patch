@@ -1,0 +1,362 @@
+diff --git a/src/win4wine.c b/src/win4wine.c
+index af4ec6f..56ca5c8 100644
+--- a/src/win4wine.c
++++ b/src/win4wine.c
+@@ -32,6 +32,7 @@
+ #include <assert.h>
+ #include <ctype.h>
+ #include <dirent.h>
++#include <drm_fourcc.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <math.h>
+@@ -43,6 +44,7 @@
+ #include <sys/stat.h>
+ #include <time.h>
+ #include <unistd.h>
++#include <wlr/render/wlr_texture.h>
+ #include <wlr/types/wlr_scene.h>
+ #include <wlr/types/wlr_seat.h>
+ #include <wlr/util/log.h>
+@@ -71,6 +73,12 @@
+ #define NATIVE_ID_BASE 0x7f000000u
+ #define ICON_SIZE 32
+ 
++struct dimmed_background {
++	struct wlr_scene_tree *color, *gray;
++	struct timespec captured_at;
++	struct wl_event_source *timer;
++};
++
+ struct win4wine_view {
+ 	struct view *view;
+ 	uint32_t id;                /* on the IPC: X window id or NATIVE_ID_BASE + n */
+@@ -89,6 +97,7 @@ struct win4wine_view {
+ 	bool placed;                /* the first position with a frame is done */
+ 	bool margin_changed;        /* frames.tsv changed its borders */
+ 	uint32_t last_frame_hwnd;   /* frame_hwnd before frames.tsv was read again */
++	struct dimmed_background dimmed;
+ 	struct wlr_box dock_box;    /* a taskbar's box when the work area was last set */
+ 	bool icon_dirty;
+ 	char *icon;                 /* the last icon written, and its size */
+@@ -1000,7 +1009,7 @@ sync_x_stacking(void)
+ static void
+ restack(void)
+ {
+-	struct view *view;
++	struct view *view, *dimmed = NULL;
+ 	wl_list_for_each(view, &w.server->views, link) {
+ 		struct win4wine_view *data = data_of(view);
+ 		if (!data || !view->mapped) {
+@@ -1016,6 +1025,11 @@ restack(void)
+ 			set_layer(view, true, false);
+ 			break;
+ 		case WIN4WINE_WINE:
++			if (data->dimmed.gray) {
++				dimmed = view;
++				set_layer(view, true, false);
++				break;
++			}
+ 			/* Win32 topmost windows (_NET_WM_STATE_ABOVE) and the ones they own */
+ 			set_layer(view, topmost(view), false);
+ 			if (view == w.server->active_view && topmost(view)) {
+@@ -1043,6 +1057,18 @@ restack(void)
+ 		}
+ 		wlr_scene_node_place_below(frame, &view->scene_tree->node);
+ 	}
++	/* The XP confirmation dialog is a transient of the dimmed screen. */
++	if (dimmed) {
++		wlr_scene_node_raise_to_top(&dimmed->scene_tree->node);
++		struct wlr_xwayland_surface *owner = xwayland_surface_from_view(dimmed);
++		wl_list_for_each_reverse(view, &w.server->views, link) {
++			if (view->mapped && view->type == LAB_XWAYLAND_VIEW
++					&& xwayland_surface_from_view(view)->parent == owner) {
++				set_layer(view, true, false);
++				wlr_scene_node_raise_to_top(&view->scene_tree->node);
++			}
++		}
++	}
+ 	sync_x_stacking();
+ }
+ 
+@@ -1841,6 +1867,225 @@ identify(struct view *view)
+ 	return data;
+ }
+ 
++/* Capture the compositor's scene before the Win32 background is shown.
++ * A rootless X server cannot read native Wayland windows or their stacking. */
++static bool
++capture_dimmed_output(struct output *output,
++		struct lab_data_buffer **color, struct lab_data_buffer **gray)
++{
++	struct wlr_output *wlr_output = output->wlr_output;
++	struct wlr_scene_output *scene_output = output->scene_output;
++	struct wlr_output_state state;
++	wlr_output_state_init(&state);
++	wlr_output_lock_attach_render(wlr_output, true);
++	wlr_damage_ring_add_whole(&scene_output->damage_ring);
++	bool rendered = wlr_scene_output_build_state(scene_output, &state,
++		&(struct wlr_scene_output_state_options){ .omit_software_cursors = true });
++	wlr_output_lock_attach_render(wlr_output, false);
++	/* The captured buffer is never committed to the output. */
++	wlr_damage_ring_add_whole(&scene_output->damage_ring);
++
++	struct wlr_texture *texture = rendered && state.buffer
++		? wlr_texture_from_buffer(wlr_output->renderer, state.buffer) : NULL;
++	if (!texture) {
++		wlr_output_state_finish(&state);
++		return false;
++	}
++
++	int width = texture->width, height = texture->height;
++	cairo_surface_t *color_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
++		width, height);
++	uint32_t *color_pixels = (uint32_t *)cairo_image_surface_get_data(color_surface);
++	int color_stride = cairo_image_surface_get_stride(color_surface);
++	bool copied = color_pixels && wlr_texture_read_pixels(texture,
++		&(struct wlr_texture_read_pixels_options){
++			.data = color_pixels,
++			.format = DRM_FORMAT_ABGR8888,
++			.stride = color_stride,
++		});
++	wlr_texture_destroy(texture);
++	wlr_output_state_finish(&state);
++	if (!copied) {
++		cairo_surface_destroy(color_surface);
++		return false;
++	}
++
++	cairo_surface_t *gray_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
++		width, height);
++	uint32_t *gray_pixels = (uint32_t *)cairo_image_surface_get_data(gray_surface);
++	int gray_stride = cairo_image_surface_get_stride(gray_surface);
++	if (!gray_pixels) {
++		cairo_surface_destroy(gray_surface);
++		cairo_surface_destroy(color_surface);
++		return false;
++	}
++	for (int y = 0; y < height; y++) {
++		uint32_t *color_row = color_pixels + y * (color_stride / sizeof(*color_pixels));
++		uint32_t *gray_row = gray_pixels + y * (gray_stride / sizeof(*gray_pixels));
++		for (int x = 0; x < width; x++) {
++			/* The renderer reads ABGR, and the Cairo buffer uses ARGB. */
++			uint32_t abgr = color_row[x];
++			uint32_t r = abgr & 0xff;
++			uint32_t g = (abgr >> 8) & 0xff;
++			uint32_t b = (abgr >> 16) & 0xff;
++			color_row[x] = 0xff000000 | (r << 16) | (g << 8) | b;
++			/* Weighted luminance with a slight reduction in brightness. */
++			uint32_t luminance = (70 * r + 136 * g + 26 * b) >> 8;
++			gray_row[x] = 0xff000000 | luminance * 0x010101;
++		}
++	}
++	cairo_surface_mark_dirty(color_surface);
++	cairo_surface_mark_dirty(gray_surface);
++	*color = buffer_adopt_cairo_surface(color_surface);
++	*gray = buffer_adopt_cairo_surface(gray_surface);
++	return true;
++}
++
++static bool
++dimmed_background_accepts_input(struct wlr_scene_buffer *buffer, double *x, double *y)
++{
++	/* The snapshot is visual only. Xwayland keeps the real modal background. */
++	return false;
++}
++
++static bool
++add_dimmed_snapshot(struct wlr_scene_tree *tree, struct lab_data_buffer *image,
++		enum wl_output_transform transform, const struct wlr_box *box)
++{
++	struct wlr_scene_buffer *snapshot = wlr_scene_buffer_create(tree, &image->base);
++	wlr_buffer_drop(&image->base);
++	if (!snapshot) {
++		return false;
++	}
++	snapshot->point_accepts_input = dimmed_background_accepts_input;
++	wlr_scene_buffer_set_transform(snapshot, transform);
++	wlr_scene_buffer_set_dest_size(snapshot, box->width, box->height);
++	wlr_scene_node_set_position(&snapshot->node, box->x, box->y);
++	pixman_region32_t opaque;
++	pixman_region32_init_rect(&opaque, 0, 0, box->width, box->height);
++	wlr_scene_buffer_set_opaque_region(snapshot, &opaque);
++	pixman_region32_fini(&opaque);
++	return true;
++}
++
++/* In the X11 session the dialog appears first, then the desktop loses
++ * roughly one sixth of its remaining colour every 250 ms for four seconds. */
++#define DIMMED_FADE_DELAY_MS 1400
++#define DIMMED_FADE_DURATION_MS 4000
++#define DIMMED_FADE_FRAME_MS 16
++
++static void
++set_dimmed_opacity(struct dimmed_background *background, float opacity)
++{
++	struct wlr_scene_node *node;
++	wl_list_for_each(node, &background->gray->children, link) {
++		wlr_scene_buffer_set_opacity(wlr_scene_buffer_from_node(node), opacity);
++	}
++}
++
++static void
++stop_dimmed_fade(struct dimmed_background *background)
++{
++	if (background->timer) {
++		wl_event_source_remove(background->timer);
++		background->timer = NULL;
++	}
++	if (background->color) {
++		wlr_scene_node_destroy(&background->color->node);
++		background->color = NULL;
++	}
++}
++
++static void
++destroy_dimmed_background(struct dimmed_background *background)
++{
++	stop_dimmed_fade(background);
++	if (background->gray) {
++		wlr_scene_node_destroy(&background->gray->node);
++		background->gray = NULL;
++	}
++}
++
++static int
++advance_dimmed_fade(void *data)
++{
++	struct dimmed_background *background = data;
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	float elapsed = (now.tv_sec - background->captured_at.tv_sec) * 1000.0
++		+ (now.tv_nsec - background->captured_at.tv_nsec) / 1000000.0
++		- DIMMED_FADE_DELAY_MS;
++	if (elapsed >= DIMMED_FADE_DURATION_MS ||
++			wl_event_source_timer_update(background->timer, DIMMED_FADE_FRAME_MS) < 0) {
++		set_dimmed_opacity(background, 1);
++		stop_dimmed_fade(background);
++		return 0;
++	}
++	/* Interpolate the X11 steps and reach fully grey at the end. */
++	const float retained = 5.0f / 6.0f;
++	float opacity = (1.0f - powf(retained, fmaxf(0, elapsed) / 250.0f))
++		/ (1.0f - powf(retained, DIMMED_FADE_DURATION_MS / 250.0f));
++	set_dimmed_opacity(background, opacity);
++	return 0;
++}
++
++static void
++create_dimmed_background(struct view *view, struct dimmed_background *background)
++{
++	/* Keep a solid colour snapshot beneath the grey one, so the Wine
++	 * surface is covered even while the grey snapshot is transparent. */
++	background->color = wlr_scene_tree_create(view->scene_tree);
++	background->gray = wlr_scene_tree_create(view->scene_tree);
++	if (!background->color || !background->gray) {
++		goto fail;
++	}
++
++	int x, y;
++	wlr_scene_node_coords(&view->scene_tree->node, &x, &y);
++	struct output *output;
++	wl_list_for_each(output, &view->server->outputs, link) {
++		if (!output_is_usable(output) || !output->scene_output) {
++			continue;
++		}
++		struct wlr_box box;
++		wlr_output_layout_get_box(view->server->output_layout, output->wlr_output, &box);
++		if (wlr_box_empty(&box)) {
++			continue;
++		}
++		struct lab_data_buffer *color, *gray;
++		if (!capture_dimmed_output(output, &color, &gray)) {
++			wlr_log(WLR_ERROR, "win4wine: could not capture %s for the XP dialog",
++				output->wlr_output->name);
++			goto fail;
++		}
++		box.x -= x;
++		box.y -= y;
++		enum wl_output_transform transform = output->wlr_output->transform;
++		bool color_added = add_dimmed_snapshot(background->color, color, transform, &box);
++		bool gray_added = add_dimmed_snapshot(background->gray, gray, transform, &box);
++		if (!color_added || !gray_added) {
++			goto fail;
++		}
++	}
++	if (wl_list_empty(&background->gray->children)) {
++		goto fail;
++	}
++
++	clock_gettime(CLOCK_MONOTONIC, &background->captured_at);
++	background->timer = wl_event_loop_add_timer(view->server->wl_event_loop,
++		advance_dimmed_fade, background);
++	if (!background->timer ||
++			wl_event_source_timer_update(background->timer, DIMMED_FADE_DELAY_MS) < 0) {
++		stop_dimmed_fade(background);
++		return;
++	}
++	set_dimmed_opacity(background, 0);
++	return;
++
++fail:
++	destroy_dimmed_background(background);
++}
++
+ void
+ win4wine_view_map(struct view *view)
+ {
+@@ -1868,6 +2113,10 @@ win4wine_view_map(struct view *view)
+ 	if (data->kind == WIN4WINE_DOCK) {
+ 		output_update_all_usable_areas(view->server, false);
+ 	}
++	if (is_xp_dimmed_screen(view)) {
++		/* win4wine_show_when_drawn still holds the Xwayland view disabled. */
++		create_dimmed_background(view, &data->dimmed);
++	}
+ 	restack();
+ 	win4wine_changed();
+ }
+@@ -1882,6 +2131,7 @@ win4wine_view_unmap(struct view *view)
+ 	if (data->kind == WIN4WINE_DOCK) {
+ 		output_update_all_usable_areas(view->server, false);
+ 	}
++	destroy_dimmed_background(&data->dimmed);
+ 	win4wine_changed();
+ }
+ 
+@@ -1892,6 +2142,7 @@ win4wine_view_destroy(struct view *view)
+ 	if (!data) {
+ 		return;
+ 	}
++	destroy_dimmed_background(&data->dimmed);
+ 	struct view *other;
+ 	wl_list_for_each(other, &view->server->views, link) {
+ 		struct win4wine_view *odata = data_of(other);
+diff --git a/subprojects/wlroots/include/wlr/types/wlr_scene.h b/subprojects/wlroots/include/wlr/types/wlr_scene.h
+index f5f6f6c..f35f398 100644
+--- a/subprojects/wlroots/include/wlr/types/wlr_scene.h
++++ b/subprojects/wlroots/include/wlr/types/wlr_scene.h
+@@ -534,6 +534,8 @@ void wlr_scene_output_set_position(struct wlr_scene_output *scene_output,
+ struct wlr_scene_output_state_options {
+ 	struct wlr_scene_timer *timer;
+ 	struct wlr_color_transform *color_transform;
++	/* Keep the live cursor separate from a snapshot of the scene. */
++	bool omit_software_cursors;
+ 
+ 	/**
+ 	 * Allows use of a custom swapchain. This can be useful when trying out an
+diff --git a/subprojects/wlroots/types/scene/wlr_scene.c b/subprojects/wlroots/types/scene/wlr_scene.c
+index a01b2ab..bdfe036 100644
+--- a/subprojects/wlroots/types/scene/wlr_scene.c
++++ b/subprojects/wlroots/types/scene/wlr_scene.c
+@@ -2107,7 +2107,9 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 		}
+ 	}
+ 
+-	wlr_output_add_software_cursors_to_render_pass(output, render_pass, &render_data.damage);
++	if (!options->omit_software_cursors) {
++		wlr_output_add_software_cursors_to_render_pass(output, render_pass, &render_data.damage);
++	}
+ 
+ 	pixman_region32_fini(&render_data.damage);
+ 

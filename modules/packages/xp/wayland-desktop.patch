@@ -1,15 +1,17 @@
+diff --git a/greeter/cursors.py b/greeter/cursors.py
+index 8195ac8..ddab6fc 100644
 --- a/greeter/cursors.py
 +++ b/greeter/cursors.py
-@@ -59,6 +59,8 @@
+@@ -59,6 +59,8 @@ SIZE = 40  # the image, with room for the shadow
  # XP's cursors above 144 DPI (SM_CXCURSOR 64): each pixel doubled, the
  # shadow as at 32 (measured at 192 DPI, largest error 0.002 in alpha).
  LARGE, LARGE_SIZE = 64, 72
 +# Nominal sizes requested by the compositor at fractional output scales.
 +SCALED_SIZES = (24, 36, 40, 48, 56, 72, 80, 96, 112, 128)
- 
- 
+
+
  def group_entries(data):
-@@ -292,16 +294,18 @@
+@@ -292,16 +294,18 @@ def write_theme(user32, directory, reactos=False):
      for _, names, (width, height, hot_x, hot_y, rows, shadowed) in cursors(user32):
          shadowed = shadowed and not reactos
          large = doubled(width, height, rows)
@@ -38,12 +40,14 @@
      if reactos:
          (directory / 'index.theme').write_text('[Icon Theme]\nName=win4wine-reactos\nComment=ReactOS cursors\n')
      else:
+diff --git a/session/dpi.py b/session/dpi.py
+index 28615a1..99bbae7 100644
 --- a/session/dpi.py
 +++ b/session/dpi.py
-@@ -75,8 +75,8 @@
+@@ -75,8 +75,8 @@ def environment(dpi, wayland=False):
  CLEARTYPE_RESOURCES = {'Xft.rgba': 'rgb', 'Xft.lcdfilter': 'lcddefault', 'win4wine.cleartype': '1'}
- 
- 
+
+
 -def set_xft(d, dpi, cleartype=False):
 -    """Set Xft.dpi, and Xft.rgba for ClearType, in the root window's resources (what xrdb -merge does) on Xlib display D."""
 +def set_xft(d, dpi, cleartype=False, *, cursor_theme=None):
@@ -51,7 +55,7 @@
      from Xlib import Xatom
      root = d.screen().root
      atom = d.intern_atom('RESOURCE_MANAGER')
-@@ -85,12 +85,15 @@
+@@ -85,12 +85,15 @@ def set_xft(d, dpi, cleartype=False):
      if isinstance(value, str):
          value = value.encode()
      lines = value.decode('latin-1').splitlines()
@@ -70,9 +74,11 @@
 +    lines.extend(f'{name}:\t{value}' for name, value in resources.items())
      root.change_property(atom, Xatom.STRING, 8, ('\n'.join(lines) + '\n').encode('latin-1'))
      d.flush()
+diff --git a/session/linux-launch.c b/session/linux-launch.c
+index def2f98..a62e5e2 100644
 --- a/session/linux-launch.c
 +++ b/session/linux-launch.c
-@@ -186,7 +186,7 @@
+@@ -186,7 +186,7 @@ static int terminal(WCHAR *path)
      /* The session's debug channels and font configuration are not for the
       * user's shell. Its Wine variables stay, so that "wine" there starts
       * programs as the shell does (session/wine.py). */
@@ -81,7 +87,7 @@
      WCHAR folder[MAX_PATH], line[96];
      DWORD size, attributes;
      char *name;
-@@ -476,8 +476,8 @@
+@@ -476,8 +476,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *unused, int s
      static const WCHAR mount_option[] = L"--mount-iso ";
      static const WCHAR open_option[] = L"--open ";
      static const WCHAR choose_option[] = L"--choose-app ";
@@ -92,21 +98,28 @@
      WCHAR *rest = arguments(GetCommandLineW()), *line;
      size_t length = wcslen(prefix) + wcslen(rest) + 1;
      int result;
+diff --git a/session/supervisor.py b/session/supervisor.py
+index bacf9d1..dad9f49 100755
 --- a/session/supervisor.py
 +++ b/session/supervisor.py
-@@ -179,7 +179,7 @@
+@@ -185,11 +185,11 @@ class Session:
          if self.failures < 1 or self.readiness_timeout <= 0:
              raise SystemExit('Invalid recovery limits')
          self.d = display.Display()
 -        dpi.set_xft(self.d, self.dpi, self.cleartype)
 +        dpi.set_xft(self.d, self.dpi, self.cleartype, cursor_theme=self.cursor_theme)
-         self.class_atom = self.d.intern_atom('_WIN4WINE_CLASS')
-         # The supervisor sleeps until a top-level window changes, a child
-         # exits or a signal comes; signal handlers write to this pipe.
-@@ -451,10 +451,10 @@
+         # GTK would take a cursor theme of the user's settings.ini over XCURSOR_THEME.
+         self.xsettings = None
+         if self.cursor_theme:
+-            settings = {'Gtk/CursorThemeName': self.cursor_theme}
++            settings = {'Gtk/CursorThemeName': self.cursor_theme, 'Gtk/DecorationLayout': ':'}
+             if self.env.get('XCURSOR_SIZE', '').isdigit():
+                 settings['Gtk/CursorThemeSize'] = int(self.env['XCURSOR_SIZE'])
+             self.xsettings = xsettings.serve(self.d, settings)
+@@ -464,10 +464,10 @@ class Session:
              function()
          return max(0, min(when for when, _ in self.due) - time.monotonic()) if self.due else None
- 
+
 -    def spawn(self, args, name, env=None):
 +    def spawn(self, args, name, env=None, *, stdin=None):
          log = (self.state / f'{name}.log').open('ab', buffering=0)
@@ -116,24 +129,20 @@
                                     start_new_session=True)
          self.logs.append(log)
          self.processes.append(process)
-@@ -740,10 +740,15 @@
+@@ -775,7 +775,11 @@ class Session:
          if self.compositor:
              # win4wine's labwc manages the windows; it ends the session when this exits.
              self.configure_outputs()
+-        if not self.compositor:
 +            if shutil.which('wl-paste') and shutil.which('cliphist'):
 +                for kind in ('text', 'image'):
 +                    self.spawn(['wl-paste', '--type', kind, '--watch', 'cliphist', 'store'],
 +                               f'clipboard-{kind}', stdin=subprocess.DEVNULL)
-         if self.cursor_theme and shutil.which('xsettingsd'):
-             settings = self.ipc / 'xsettingsd.conf'
-             settings.write_text(f'Gtk/CursorThemeName "{self.cursor_theme}"\n'
--                                f'Gtk/CursorThemeSize {dpi.cursor_size(self.dpi)}\n')
-+                                f'Gtk/CursorThemeSize {dpi.cursor_size(self.dpi)}\n'
-+                                'Gtk/DecorationLayout ":"\n')
-             self.spawn(['xsettingsd', '-c', str(settings)], 'xsettings')
-         self.show_welcome('logon')
-         if not self.compositor:
-@@ -752,6 +757,8 @@
++        else:
+             # The screen resolution that Display Properties kept (session/settings.py).
+             try:
+                 subprocess.run([sys.executable, str(ROOT / 'session/settings.py'), 'display-restore'],
+@@ -789,6 +793,8 @@ class Session:
              self.check_wm('at its start')
              if shutil.which('picom'):
                  self.spawn(['picom', '--config', '/dev/null', '--backend', 'xrender'], 'picom')
@@ -142,32 +151,34 @@
          if self.cursor_theme and shutil.which('xsetroot') and not self.compositor:
              # The WM's root cursor comes from the core cursor font; xsetroot takes the theme's.
              subprocess.run(['xsetroot', '-cursor_name', 'left_ptr'], env=self.env, check=False)
+diff --git a/session/wine.py b/session/wine.py
+index 8d8b198..0798f58 100755
 --- a/session/wine.py
 +++ b/session/wine.py
 @@ -1,5 +1,5 @@
  #!/usr/bin/env python3
 -"""win4wine-wine [--shell xp|reactos|win7] [WINE ARGUMENTS...]
 +"""win4wine-wine [--shell xp|reactos|win7] [--locale LOCALE] [WINE ARGUMENTS...]
- 
+
  Run "wine" as the session runs it: in the shell's prefix, with the session's
  Wine and its opt-ins (WIN4WINE_EXTERNAL_SHELL and the rest, session/wineenv.py),
-@@ -13,6 +13,7 @@
+@@ -13,6 +13,7 @@ than one, --shell chooses. In a terminal of the session, plain "wine" has all
  this already; this runs it unchanged there.
  """
  import json
 +import locale
  import os
  import sys
- 
-@@ -26,6 +27,7 @@
- 
+
+@@ -26,6 +27,7 @@ def fail(message):
+
  def main(argv):
      shell = None
 +    app_locale = None
      if argv and argv[0] in ('-h', '--help'):
          print(__doc__.strip())
          return 0
-@@ -38,6 +40,16 @@
+@@ -38,6 +40,16 @@ def main(argv):
              shell, argv = argv[0].split('=', 1)[1], argv[1:]
          if shell not in SHELLS:
              return fail(f'unknown shell {shell!r}; one of ' + ', '.join(SHELLS))
@@ -181,10 +192,10 @@
 +            return fail(f'locale {app_locale!r} is not installed')
 +        os.environ.update(LANG=app_locale, LC_ALL=app_locale)
 +        os.environ.pop('LANGUAGE', None)
- 
+
      inside = os.environ.get('WIN4WINE_EXTERNAL_SHELL') is not None and os.environ.get('WINEPREFIX')
      if inside and shell is None:
-@@ -59,6 +71,8 @@
+@@ -59,6 +71,8 @@ def main(argv):
          return fail(f'{found[shell]} is for the {config.get("shell", "xp")} shell')
      # Another shell's session (--shell from its terminal) leaves none of its own opt-ins.
      base = {k: v for k, v in os.environ.items() if not k.startswith('WIN4WINE_')}
@@ -193,9 +204,11 @@
      try:
          env = environment(base, config, SHELLS[shell])
      except OSError as e:
+diff --git a/wayland/labwc/rc.xml b/wayland/labwc/rc.xml
+index 7acf97a..3026cc3 100644
 --- a/wayland/labwc/rc.xml
 +++ b/wayland/labwc/rc.xml
-@@ -30,6 +30,10 @@
+@@ -32,6 +32,10 @@
      <keybind key="Print"><action name="Execute" command="win4wine screenshot" /></keybind>
      <keybind key="XF86MonBrightnessUp"><action name="Execute" command="win4wine brightness +5%" /></keybind>
      <keybind key="XF86MonBrightnessDown"><action name="Execute" command="win4wine brightness 5%-" /></keybind>
@@ -206,16 +219,19 @@
    </keyboard>
    <mouse>
      <default />
+diff --git a/xp-explorer/helpers/xptray.c b/xp-explorer/helpers/xptray.c
+index ac837a7..0940bdf 100644
 --- a/xp-explorer/helpers/xptray.c
 +++ b/xp-explorer/helpers/xptray.c
-@@ -1910,5 +1910,6 @@
+@@ -1936,19 +1936,20 @@ static void place_flyout(HWND dialog)
+
  static INT_PTR CALLBACK volume_proc(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
  {
 +    static BOOL activated;
      (void)lparam;
      switch (message)
      {
-@@ -1917,11 +1918,11 @@
+     case WM_INITDIALOG:
      {
          HWND slider_control = GetDlgItem(dialog, IDC_VOLUME_SLIDER);
 +        popup = dialog;
@@ -229,7 +245,11 @@
 -        SetForegroundWindow(dialog);
          SetFocus(slider_control);
          return FALSE;
-@@ -1937,11 +1938,17 @@
+     }
+@@ -1959,14 +1960,20 @@ static INT_PTR CALLBACK volume_proc(HWND dialog, UINT message, WPARAM wparam, LP
+     case WM_COMMAND:
+         if (LOWORD(wparam) == IDC_VOLUME_MUTE)
+             set_mute(IsDlgButtonChecked(dialog, IDC_VOLUME_MUTE) == BST_CHECKED);
 -        else if (LOWORD(wparam) == IDCANCEL) DestroyWindow(dialog);
 +        else if (LOWORD(wparam) == IDCANCEL) PostMessageW(dialog, WM_CLOSE, 0, 0);
          return TRUE;
@@ -242,17 +262,16 @@
          return TRUE;
 -    case WM_DESTROY:
 -        popup = NULL;
--        return TRUE;
 +    case WM_CLOSE:
 +        activated = FALSE;
 +        DestroyWindow(dialog);
-+        return TRUE;
+         return TRUE;
 +    case WM_NCDESTROY:
 +        if (popup == dialog) popup = NULL;
      }
      return FALSE;
  }
-@@ -1949,7 +1950,7 @@
+@@ -1974,7 +1981,7 @@ static INT_PTR CALLBACK volume_proc(HWND dialog, UINT message, WPARAM wparam, LP
  static void show_popup(void)
  {
      static HMODULE sndvol;
@@ -261,7 +280,7 @@
      if (!sndvol)
      {
          /* The dialog names sndvol32's own window class, which sndvol32 registers
-@@ -1960,7 +1961,11 @@
+@@ -1985,7 +1992,11 @@ static void show_popup(void)
          RegisterClassW(&tray_volume);
          sndvol = xp_module(L"sndvol32.exe");
      }
@@ -272,9 +291,9 @@
 +    place_flyout(popup);
 +    if (popup) SetForegroundWindow(popup);
  }
- 
+
  /* Power Meter: batmeter's page inside stobject's frame. */
-@@ -3354,9 +3359,12 @@
+@@ -3390,9 +3401,12 @@ static void show_wireless_networks(void)
      WCHAR title[128];
      if (!GetClassInfoW(instance, WIRELESS_CLASS, &cls) && !RegisterClassW(&cls)) return;
      xp_dialog_text(L"xpsp2res.dll", 6999, -1, L"Wireless Network Connection", title, ARRAYSIZE(title));
@@ -287,7 +306,7 @@
      if (wireless_window)
      {
          ShowWindow(wireless_window, SW_SHOW);
-@@ -3371,11 +3374,10 @@
+@@ -3433,11 +3447,10 @@ static void run_settings(UINT command)
      switch (command)
      {
      case CMD_MIXER:
@@ -301,7 +320,7 @@
          break;
      case CMD_NETWORK_SETTINGS:
          spawn(L"kcmshell6 kcm_networkmanagement 2>/dev/null || systemsettings kcm_networkmanagement 2>/dev/null "
-@@ -3564,7 +3566,7 @@
+@@ -3626,7 +3639,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
              else show_power_meter();
              break;
          case WM_LBUTTONDBLCLK:

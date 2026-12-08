@@ -28,7 +28,7 @@ wine.overrideAttrs (old: {
   src = fetchFromGitHub {
     owner = "wine-mirror";
     repo = "wine";
-    # wine/upstream.env in Win4Wine v0.17.0
+    # wine/upstream.env in Win4Wine
     rev = "db11d0fe6a169c457e23d007e20404643d067aa8";
     hash = "sha256-3jJ2paulqgMLyLR8g5bxwJuuusAMZSrnw+X+nFhYt+c=";
   };
