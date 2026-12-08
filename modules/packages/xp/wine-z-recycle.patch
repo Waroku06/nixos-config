@@ -1,8 +1,11 @@
+diff --git a/dlls/ntdll/path.c b/dlls/ntdll/path.c
+index 145126d..c0ebc79 100644
 --- a/dlls/ntdll/path.c
 +++ b/dlls/ntdll/path.c
-@@ -158,4 +158,38 @@
+@@ -157,6 +157,40 @@ static BOOL is_valid_directory(LPCWSTR path)
+     return TRUE;
  }
-
+ 
 +/* XP's shell keeps one RECYCLER per drive. Use the prefix for Z:'s bin
 + * when Z: is the host's root, while keeping the original Z: paths in INFO2. */
 +static NTSTATUS win4wine_redirect_recycler( UNICODE_STRING *path, WCHAR **file_part )
@@ -39,16 +42,21 @@
 +
  /**************************************************************************
   *                 RtlDosPathNameToNtPathName_U_WithStatus    [NTDLL.@]
-@@ -207,5 +241,5 @@
+  *
+@@ -206,7 +240,7 @@ NTSTATUS WINAPI RtlDosPathNameToNtPathName_U_WithStatus(const WCHAR *dos_path, U
+             if ((ptr = wcsrchr( ntpath->Buffer, '\\' )) && ptr[1]) *file_part = ptr + 1;
              else *file_part = NULL;
          }
 -        return STATUS_SUCCESS;
 +        return win4wine_redirect_recycler( ntpath, file_part );
      }
-
-@@ -285,4 +319,5 @@
-
+ 
+     dosdev = RtlIsDosDeviceName_U(dos_path);
+@@ -284,6 +318,7 @@ NTSTATUS WINAPI RtlDosPathNameToNtPathName_U_WithStatus(const WCHAR *dos_path, U
+         *file_part = ntpath->Buffer + ntpath->Length / sizeof(WCHAR) - wcslen(*file_part);
+ 
      /* FIXME: cd filling */
 +    nts = win4wine_redirect_recycler( ntpath, file_part );
-
+ 
  out:
+     if (ptr != local) RtlFreeHeap(GetProcessHeap(), 0, ptr);

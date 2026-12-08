@@ -1,14 +1,24 @@
+diff --git a/src/server.c b/src/server.c
+index 084c4ea..705f7de 100644
 --- a/src/server.c
 +++ b/src/server.c
-@@ -13,1 +13,2 @@
- #include <wlr/types/wlr_linux_dmabuf_v1.h>
+@@ -11,6 +11,7 @@
+ #include <wlr/types/wlr_export_dmabuf_v1.h>
+ #include <wlr/types/wlr_ext_foreign_toplevel_list_v1.h>
+ #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 +#include <wlr/types/wlr_linux_drm_syncobj_v1.h>
-@@ -255,3 +256,4 @@ allow_for_sandbox(const struct wlr_security_context_v1_state *security_state,
+ #include <wlr/types/wlr_fractional_scale_v1.h>
+ #include <wlr/types/wlr_gamma_control_v1.h>
+ #include <wlr/types/wlr_presentation_time.h>
+@@ -253,6 +254,7 @@ allow_for_sandbox(const struct wlr_security_context_v1_state *security_state,
+ 		"wl_output",
  		"wl_drm",
  		"zwp_linux_dmabuf_v1",
 +		"wp_linux_drm_syncobj_manager_v1",
  		"zwp_primary_selection_device_manager_v1",
-@@ -540,13 +542,17 @@ server_init(struct server *server)
+ 		"zwp_text_input_manager_v3",
+ 		"zwp_pointer_gestures_v1",
+@@ -538,13 +540,17 @@ server_init(struct server *server)
  
  	if (wlr_renderer_get_texture_formats(
  			server->renderer, WLR_BUFFER_CAP_DMABUF)) {

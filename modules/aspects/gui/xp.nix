@@ -63,6 +63,7 @@ in
           };
         };
       };
+      security.polkit.enable = true;
       security.pam.services.win4wine-lock.text = ''
         auth include login
         account include login

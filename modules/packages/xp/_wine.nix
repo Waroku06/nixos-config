@@ -13,6 +13,7 @@ let
     fontconfigSupport = true;
     alsaSupport = true;
     pulseaudioSupport = true;
+    gstreamerSupport = true;
     openglSupport = true;
     tlsSupport = true;
     dbusSupport = true;
@@ -39,9 +40,10 @@ wine.overrideAttrs (old: {
   ];
   postPatch = ''
     python3 ${win4wineSrc}/wine/patch-state.py "$PWD" ${win4wineSrc}/wine/patches --apply
-    patch -p1 < ${./wine-z-recycle.patch}
-    patch -p1 < ${./wine-x11-surface-shape.patch}
-    patch -p1 < ${./wine-x11-child-presentation.patch}
+    git apply ${./wine-z-recycle.patch}
+    git apply ${./wine-x11-surface-shape.patch}
+    git apply ${./wine-x11-child-presentation.patch}
+    git apply ${./wine-xp-animation-fix.patch}
   '';
   configureFlags =
     old.configureFlags
@@ -58,7 +60,14 @@ wine.overrideAttrs (old: {
         47
       ]
     );
-  postInstall = ''
+  # 即使缺少这些依赖 Wine 也会构建成功，按上游 wine/build.sh 检查功能。
+  postConfigure = (old.postConfigure or "") + ''
+    grep -q "^#define SONAME_LIBCUPS" include/config.h
+    grep -q "^#define SONAME_LIBXCOMPOSITE" include/config.h
+    grep -q "^PULSE_LIBS = .*-lpulse" Makefile
+    grep -q "^GSTREAMER_LIBS = .*-lgstreamer" Makefile
+  '';
+  postInstall = old.postInstall + ''
     # Keep Wine's themed controls separate from the copies XP loads.
     for arch in i386 x86_64; do
       dir="$out/lib/wine/$arch-windows"

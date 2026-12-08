@@ -2,9 +2,11 @@ Backport Wine commit 3394b734479d37fde510515087c291d16eaaf64d
 (winex11: Allow child D3D presentation on fullscreen exclusive toplevel.)
 to the Wine 11.0 version of X11DRV_client_surface_present.
 
+diff --git a/dlls/winex11.drv/init.c b/dlls/winex11.drv/init.c
+index 8263038..9dbcb7f 100644
 --- a/dlls/winex11.drv/init.c
 +++ b/dlls/winex11.drv/init.c
-@@ -423,10 +423,9 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
+@@ -436,10 +436,9 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
      if (!hdc) return;
      window = X11DRV_get_whole_window( toplevel );
  

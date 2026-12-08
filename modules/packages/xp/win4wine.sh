@@ -2,6 +2,7 @@
 set -euo pipefail
 
 tree=@out@/share/win4wine
+bridge=$tree/.local/bridge
 wine=@wine@
 labwc=@labwc@
 data_home=${XDG_DATA_HOME:-$HOME/.local/share}
@@ -146,12 +147,12 @@ setup_prefix() {
     fi
     python3 "$tree/prefix/extras.py" "$prefix" --wine "$wine"
     install -d -m 0700 "$prefix/drive_c/xp/win4wine-z"
-    python3 "$tree/session/linux_apps.py" "$prefix" --wine "$wine"
+    "$bridge/linux-apps" "$prefix" --wine "$wine"
     python3 "$tree/xp-explorer/scripts/pins.py" "$prefix" --wine "$wine"
     stop_wine
     # Wine 已退出，可以补回旧 XP 回收站索引头。
     python3 "$tree/prefix/recycle_info2.py" "$prefix" "$data_dir"
-    python3 "$tree/greeter/cursors.py" "$assets/resources/user32.dll" "$data_home/icons/win4wine-xp"
+    "$bridge/cursor-theme" "$assets/resources/user32.dll" "$data_home/icons/win4wine-xp"
 
     python3 - "$config" "$prefix" "$wine" "$state_dir" <<'PY'
 import json
@@ -189,8 +190,7 @@ session_environment() {
     fi
     export XCURSOR_THEME=win4wine-xp
     export XCURSOR_PATH="$data_home/icons:${XCURSOR_PATH:-$HOME/.icons:/run/current-system/sw/share/icons}"
-    XCURSOR_SIZE=$(PYTHONPATH="$tree/session" python3 -c \
-        'import dpi, sys; print(dpi.cursor_size(dpi.prefix_dpi(sys.argv[1])))' "$prefix")
+    XCURSOR_SIZE=$("$bridge/supervisor" --cursor-size "$prefix")
     export XCURSOR_SIZE
     original_config_dirs=${XDG_CONFIG_DIRS:-/etc/xdg}
     export XDG_CONFIG_DIRS="@cursorConfig@:$original_config_dirs"
@@ -212,7 +212,7 @@ finish_login() {
         timeout 5 systemctl --user set-environment "XDG_CONFIG_DIRS=$original_config_dirs" || true
     fi
     if [[ $type == wayland ]]; then
-        python3 "$tree/session/logoff.py" || true
+        "$bridge/supervisor" --wayland-logoff || true
     fi
 }
 
@@ -252,7 +252,12 @@ start_supervisor() {
         # start with the Xorg or Xwayland display that is ready now.
         timeout 5 systemctl --user --no-block start nixos-fake-graphical-session.target || true
     fi
-    exec python3 "$tree/session/supervisor.py" --config "$config"
+    if [[ -n ${WIN4WINE_IPC:-} ]]; then
+        # 首次登录时 setup 在 labwc 启动后才写入 session.json。
+        python3 "$tree/session/session_settings.py" "$config" > "$WIN4WINE_IPC/session.json"
+        config=$WIN4WINE_IPC/session.json
+    fi
+    exec "$bridge/supervisor" --config "$config"
 }
 
 export LANG=zh_CN.UTF-8 LC_ALL=zh_CN.UTF-8 LANGUAGE=zh_CN:zh
@@ -362,7 +367,7 @@ case "$action" in
             "$assets"/fonts/* "$assets"/themes/Luna/luna.msstyles "$assets"/pictures/*.bmp; do
             [[ ! -f $file ]] || install -Dm644 -- "$file" "$1/${file#"$assets/"}"
         done
-        python3 "$tree/greeter/cursors.py" "$assets/resources/user32.dll" "$1/icons/win4wine-xp"
+        "$bridge/cursor-theme" "$assets/resources/user32.dll" "$1/icons/win4wine-xp"
         ;;
     _setup)
         setup_locked "$1"

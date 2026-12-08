@@ -27,6 +27,9 @@
       boot.kernelModules = [ "kvm-intel" ];
       boot.extraModulePackages = [ ];
 
+      # 此机的 RTL8852BE 在开启 Wi-Fi 省电时多次丢失接入点信标。
+      networking.networkmanager.wifi.powersave = false;
+
       # TODO 新设备需要调整下面的 device，可以输入 lsblk -pf 查看要使用的分区，
       # 用 nixos-generate-config 生成的 UUID 即可，也可以使用 LABEL 来指定分区。
       # 注意，如果使用 LABEL 来指定分区，确保分区的 LABEL 是唯一的，否则可能会导致系统无法正确识别分区。

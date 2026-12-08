@@ -1,24 +1,34 @@
+diff --git a/bridge-wm/build.sh b/bridge-wm/build.sh
+index b519852..90adec1 100755
+--- a/bridge-wm/build.sh
++++ b/bridge-wm/build.sh
+@@ -127,7 +127,7 @@ helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$roo
+ helper xp-splash greeter/xp-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
+     "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" -ldl -lm
+ # LightDM's greeter that looks like XP's Welcome screen (greeter/install.sh installs it).
+-helper xp-greeter greeter/xp-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
++helper xp-greeter greeter/xp-greeter.c "gtk+-3.0 pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
+     "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/ldm.c" -ldl -lm
+ # Windows 7's Welcome, log-off and shut-down screens (the supervisor runs it).
+ helper w7-splash greeter/w7-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
 diff --git a/extract/extract.py b/extract/extract.py
-index b86b577..979b008 100755
+index 6bacbc2..896c804 100755
 --- a/extract/extract.py
 +++ b/extract/extract.py
-@@ -109,7 +109,11 @@ FILES = {
- # console's raster Terminal fonts, which Wine does not have.
- WESTERN_FONTS = dict.fromkeys(('framd.ttf', 'framdit.ttf', 'arialbd.ttf', 'arialbi.ttf', 'ariali.ttf',
-                                'micross.ttf', 'vgaoem.fon'), 'fonts')
--LANGUAGE_FILES = {'en': WESTERN_FONTS, 'de': {**WESTERN_FONTS, 'vga850.fon': 'fonts'}}
-+LANGUAGE_FILES = {
-+    'en': WESTERN_FONTS,
-+    'de': {**WESTERN_FONTS, 'vga850.fon': 'fonts'},
-+    'zh_CN': dict.fromkeys(('simsun.ttc', 'simhei.ttf', 'vga936.fon'), 'fonts'),
-+}
-
- # Files that XP's setup installs under another name (LAYOUT.INF).
- RENAMED = {'classic.the': 'Windows Classic.theme'}
-@@ -137,14 +141,18 @@ def setup_sources(paths):
+@@ -142,7 +142,8 @@ WESTERN_FONTS = dict.fromkeys(('framd.ttf', 'framdit.ttf', 'arialbd.ttf', 'arial
+ # Japanese XP's MS Mincho (MS 明朝), which Japanese programs and documents ask
+ # for; without it Wine gave them a font without Japanese.
+ JAPANESE_FONTS = {'msmincho.ttc': 'fonts'}
+-LANGUAGE_FILES = {'en': WESTERN_FONTS, 'de': {**WESTERN_FONTS, 'vga850.fon': 'fonts'}, 'ja': JAPANESE_FONTS}
++LANGUAGE_FILES = {'en': WESTERN_FONTS, 'de': {**WESTERN_FONTS, 'vga850.fon': 'fonts'}, 'ja': JAPANESE_FONTS,
++                  'zh_CN': dict.fromkeys(('simsun.ttc', 'simhei.ttf', 'vga936.fon'), 'fonts')}
+ 
+ # The service pack's cabinet, which holds the files that SP3 added and the
+ # medium has nowhere else (wzcsapi.dll).
+@@ -174,14 +175,18 @@ def setup_sources(paths):
      return sources
-
-
+ 
+ 
 -def media_files(paths):
 +def media_files(paths, language):
      """XP's sounds: what LAYOUT.INF installs into %windir%\\Media (directory 26),
@@ -36,16 +46,16 @@ index b86b577..979b008 100755
          line = raw.split(';', 1)[0].strip()
          if line.startswith('['):
              section = line.strip('[]').lower()
-@@ -229,8 +237,6 @@ def extract(source, output, only=None):
-             manifest.append({'name': str(target.relative_to(output)),
-                              'source': str(original.relative_to(media)),
-                              'sha256': hashlib.sha256(target.read_bytes()).hexdigest()})
+@@ -308,8 +313,6 @@ def extract(source, output, only=None):
+                     for name in (*xp_components.COMPONENTS, xp_components.SYSSETUP) if (folder / name).is_file()}
+             for name in xp_components.source_files(infs):
+                 copy_one(name, 'accessories')
 -        sounds = media_files(paths)
 -        RENAMED.update(sounds)
          if only:
              # Add groups of files to assets extracted before they existed.
              groups = set(only)
-@@ -238,6 +244,9 @@ def extract(source, output, only=None):
+@@ -317,6 +320,9 @@ def extract(source, output, only=None):
              if 'duser' in groups:
                  group_files['duser.dll'] = 'system32'
              if 'media' in groups:
@@ -53,17 +63,17 @@ index b86b577..979b008 100755
 +                sounds = media_files(paths, language)
 +                RENAMED.update(sounds)
                  group_files.update(dict.fromkeys(sounds, 'media'))
-             copy(group_files)
-             listed = output / 'manifest.json'
-@@ -247,7 +256,6 @@ def extract(source, output, only=None):
-             print(f'Extracted {len(manifest)} files ({", ".join(only)}) to {output}')
+             if 'fonts' in groups:
+                 group_files.update(language_files(output))
+@@ -331,7 +337,6 @@ def extract(source, output, only=None):
              return
          copy(FILES)
+         copy_accessories()
 -        copy(dict.fromkeys(sounds, 'media'))
          for original in paths:
              if original.name.lower() != 'shellstyle.dll':
                  continue
-@@ -311,6 +319,9 @@ def extract(source, output, only=None):
+@@ -395,6 +400,9 @@ def extract(source, output, only=None):
              raise SystemExit('Incomplete XP assets: ' + ', '.join(missing))
          language = media_language(output)
          copy(LANGUAGE_FILES.get(language, {}))
@@ -74,192 +84,392 @@ index b86b577..979b008 100755
          pe = (output / 'windows/explorer.exe').read_bytes()
          offset = int.from_bytes(pe[60:64], 'little')
 diff --git a/extract/media.py b/extract/media.py
-index eb055e5..b0e41fe 100644
+index d8d6d9a..eff6c90 100644
 --- a/extract/media.py
 +++ b/extract/media.py
 @@ -1,5 +1,5 @@
  #!/usr/bin/env python3
 -"""The language of extracted XP files: Japanese, English, or German.
 +"""The language of extracted XP files: Japanese, English, German, or Simplified Chinese.
-
+ 
  It is the language of the version resource of the extraction's shell32.dll,
  read from the PE resource directory (no code is read or run). XP in any other
 @@ -13,9 +13,9 @@ import struct
  import sys
-
+ 
  RT_VERSION = 16
 -LANGUAGES = {0x411: 'ja', 0x409: 'en', 0x407: 'de'}
 +LANGUAGES = {0x411: 'ja', 0x409: 'en', 0x407: 'de', 0x804: 'zh_CN'}
  # The Unix locale of each language's session and Wine processes.
 -LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8', 'de': 'de_DE.UTF-8'}
 +LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8', 'de': 'de_DE.UTF-8', 'zh_CN': 'zh_CN.UTF-8'}
-
-
+ 
+ 
  def resource_directory(path):
-@@ -95,7 +95,7 @@ def warning(assets):
+@@ -130,7 +130,7 @@ def warning(assets):
          return None
      shell32 = Path(assets) / 'system32/shell32.dll'
      found = ', '.join(f'{lang:#06x}' for lang in resource_languages(shell32, RT_VERSION)) or 'none'
 -    return (f'Warning: this XP is not Japanese, English, or German (language of {shell32}: {found}).\n'
 +    return (f'Warning: unrecognized XP language (language of {shell32}: {found}).\n'
              'It is set up as English XP.')
-
-
-diff --git a/greeter/welcome.py b/greeter/welcome.py
-index 12729ab..49178f4 100644
---- a/greeter/welcome.py
-+++ b/greeter/welcome.py
-@@ -21,7 +21,7 @@ from xpres import Resources
-
- CONFIG = Path('/etc/win4wine/greeter.json')
- # What the screen needs from extract/extract.py's output; without these the usual greeter is used.
--REQUIRED = ('system32/logonui.exe', 'system32/msgina.dll', 'system32/winlogon.exe', 'fonts/msgothic.ttc')
-+REQUIRED = ('system32/logonui.exe', 'system32/msgina.dll', 'system32/winlogon.exe')
-
- TOP, BOTTOM = 80, 96            # top band; bottom band (2 divider + 20 + 26 + 2 + 26 + 20)
- BOTTOM_PARTS = (2, 20, 26, 2, 26, 20)  # each scaled on its own above 96 DPI (122px at 120 DPI)
-@@ -41,7 +41,7 @@ MESSAGE = 320                   # where the left panel's message wraps, at every
- BASE_UNITS = {('ms ui gothic', 9): (7, 12), ('ms shell dlg', 8): (6, 13)}
- # The font of tooltips and balloons (SPI's status font) by the language of logonui:
- # Japanese XP's MS UI Gothic 9pt, English XP's Tahoma 8pt.
--SYSTEM_FONTS = {0x411: ('MS UI Gothic', 9), 0x409: ('Tahoma', 8)}
-+SYSTEM_FONTS = {0x411: ('MS UI Gothic', 9), 0x409: ('Tahoma', 8), 0x804: ('SimSun', 9)}
- # The faded screen behind the shutdown dialog: an affine fit per channel of XP's final state
- # (mean error under 1, at most 11).
- DIM = ((0.1435, 0.6198, 0.1571, -4.37), (0.0952, 0.6789, 0.1426, -3.11), (0.0722, 0.6450, 0.1985, -3.15))
-@@ -55,10 +55,7 @@ def setup(cache, assets=None):
-     output of extract/extract.py, stands for it. Raises an exception when
-     anything the screen needs is missing."""
-     import json
--    if CONFIG.is_file() or not assets:
--        config = json.loads(CONFIG.read_text())
--    else:
--        config = {'assets': str(assets)}
-+    config = {'assets': str(assets)} if assets else json.loads(CONFIG.read_text())
-     root = Path(config['assets'])
-     missing = [name for name in REQUIRED if not (root / name).is_file()]
-     if missing:
-@@ -79,9 +76,9 @@ def use_fonts(root, cache):
-
-
- def english_media(root):
--    """Whether the Welcome screen's files are English XP's (logonui's strings are not in
--    Japanese: XP in other languages is set up as English XP)."""
--    return 0x411 not in Resources(Path(root) / 'system32/logonui.exe').languages(6)
-+    """Whether the Welcome screen uses the English rendering defaults."""
-+    languages = Resources(Path(root) / 'system32/logonui.exe').languages(6)
-+    return not any(lang in languages for lang in (0x411, 0x804))
-
-
- def config_dpi(config):
-@@ -134,7 +131,7 @@ def fontconfig(fonts, directory, english=False):
-     <edit name="antialias" mode="assign"><bool>false</bool></edit>
-     <edit name="embeddedbitmap" mode="assign"><bool>true</bool></edit>
-     <edit name="hintstyle" mode="assign"><const>hintfull</const></edit>
--  </match>''' for family, size in (('MS UI Gothic', 24), ('Arial', 17)))
-+  </match>''' for family, size in (('MS UI Gothic', 24), ('Arial', 17), ('SimSun', 17)))
-     if english:
-         rules += ''.join(f'''
-   <match target="font">
-@@ -280,7 +277,7 @@ class Assets:
-         self.bottom_face = self.logonui.string(2) or self.face
-         self.account_face = self.logonui.string(3) or self.face
-         languages = self.logonui.languages(6)
--        self.system_font = SYSTEM_FONTS[0x411 if not languages or languages[0] == 0x411 else 0x409]
-+        self.system_font = SYSTEM_FONTS.get(languages[0] if languages else 0x411, SYSTEM_FONTS[0x409])
-         self.dialog = self.template(self.msgina.find(5, 20100))
-
-     def bitmap(self, module, number, key=None, alpha=False, dimmed=False):
-@@ -337,7 +334,8 @@ class Assets:
-
- # The XP fonts by family (in lower case, as GDI matches names): file and index in a collection.
- FONT_FILES = {'ms ui gothic': ('msgothic.ttc', 2), 'arial': ('arial.ttf', 0), 'tahoma': ('tahoma.ttf', 0),
--              'franklin gothic medium': ('framd.ttf', 0), 'microsoft sans serif': ('micross.ttf', 0)}
-+              'franklin gothic medium': ('framd.ttf', 0), 'microsoft sans serif': ('micross.ttf', 0),
-+              'simsun': ('simsun.ttc', 0), 'nsimsun': ('simsun.ttc', 1), 'simhei': ('simhei.ttf', 0)}
- # Their own bold and italic faces, by (family, bold, italic). English XP media has
- # them; where a face is missing, GDI simulates the style from the regular one.
- STYLE_FILES = {('arial', True, False): 'arialbd.ttf', ('arial', False, True): 'ariali.ttf',
-@@ -345,7 +343,8 @@ STYLE_FILES = {('arial', True, False): 'arialbd.ttf', ('arial', False, True): 'a
-                ('franklin gothic medium', False, True): 'framdit.ttf'}
- # Names GDI draws with another family: XP's font substitute for MS Shell Dlg, and the
- # family XP's font mapper picks for msgina's "Franklin Gothic" (seen on English XP).
--SUBSTITUTES = {'ms shell dlg': 'microsoft sans serif', 'franklin gothic': 'franklin gothic medium'}
-+SUBSTITUTES = {'ms shell dlg': 'microsoft sans serif', 'franklin gothic': 'franklin gothic medium',
-+               '宋体': 'simsun', '新宋体': 'nsimsun', '黑体': 'simhei'}
-
-
- def font_family(name):
-diff --git a/greeter/xp-greeter.py b/greeter/xp-greeter.py
-index dc991be..9cde7d2 100755
---- a/greeter/xp-greeter.py
-+++ b/greeter/xp-greeter.py
-@@ -58,6 +58,7 @@ class Greeter(Input):
-         if not users:
-             raise RuntimeError('LightDM lists no users')
-         self.accounts = users
-+        self.session = None
-         default = welcome.default_picture(config, assets)
-         self.screen = welcome.Screen(assets, [
-             welcome.User(u.get_name(), u.get_display_name() or u.get_name(), self.picture(u, default))
-@@ -192,9 +193,9 @@ class Greeter(Input):
-             d.close()
-         except Exception:
-             traceback.print_exc()
--        session = self.welcome.login_session(self.accounts[index].get_session(),
--                                             {s.get_key() for s in LightDM.get_sessions()},
--                                             self.lightdm.get_default_session_hint())
-+        session = self.session or self.welcome.login_session(
-+            self.accounts[index].get_session(), {s.get_key() for s in LightDM.get_sessions()},
-+            self.lightdm.get_default_session_hint())
-         try:
-             self.lightdm.start_session_sync(session)
-         except GLib.Error as e:
-@@ -254,6 +255,9 @@ class Greeter(Input):
-     def key(self, name, character):
-         s = self.screen
-         if not s.dialog:
-+            if name == 'F1':
-+                self.choose_session()
-+                return
-             super().key(name, character)
-             return
-         order = [n for n in ('standby', 'off', 'restart') if n != 'standby' or s.can_standby]
-@@ -271,6 +275,24 @@ class Greeter(Input):
-                 self.dialog_action(mnemonics[name.lower()])
-         self.refresh()
-
-+    def choose_session(self):
-+        title = '选择桌面会话' if 0x804 in self.assets.logonui.languages(6) else 'Choose a desktop session'
-+        dialog = Gtk.Dialog(title=title, transient_for=self.window, modal=True)
-+        dialog.add_button(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL)
-+        dialog.add_button(Gtk.STOCK_OK, Gtk.ResponseType.OK)
-+        choices = Gtk.ComboBoxText()
-+        for session in LightDM.get_sessions():
-+            choices.append(session.get_key(), session.get_name())
-+        choices.set_active_id(self.session or self.lightdm.get_default_session_hint())
-+        if choices.get_active() == -1:
-+            choices.set_active(0)
-+        dialog.get_content_area().add(choices)
-+        dialog.show_all()
-+        if dialog.run() == Gtk.ResponseType.OK:
-+            self.session = choices.get_active_id()
-+        dialog.destroy()
-+        self.area.grab_focus()
+ 
+ 
+diff --git a/greeter/ldm.c b/greeter/ldm.c
+index 9a83041..0832589 100644
+--- a/greeter/ldm.c
++++ b/greeter/ldm.c
+@@ -161,6 +161,7 @@ static struct {
+     const char *(*user_get_session)(void *);
+     GList *(*get_sessions)(void);
+     const char *(*session_get_key)(void *);
++    const char *(*session_get_name)(void *);
+     gboolean (*get_can_suspend)(void);
+     gboolean (*suspend)(GError **);
+     gboolean (*get_can_hibernate)(void);
+@@ -230,6 +231,7 @@ gboolean ldm_open(const LdmCallbacks *given, void *data, char **problem)
+         {&l.user_get_session, "lightdm_user_get_session"},
+         {&l.get_sessions, "lightdm_get_sessions"},
+         {&l.session_get_key, "lightdm_session_get_key"},
++        {&l.session_get_name, "lightdm_session_get_name"},
+         {&l.get_can_suspend, "lightdm_get_can_suspend"},
+         {&l.suspend, "lightdm_suspend"},
+         {&l.get_can_hibernate, "lightdm_get_can_hibernate"},
+@@ -326,42 +328,37 @@ gboolean ldm_is_authenticated(void)
+ 
+ char *ldm_login_session(const char *saved, char **installed, const char *default_session)
+ {
+-    /* The shell a session runs: its name without the display server
+-     * ("windows7-shell-wayland" -> "windows7-shell").
+-     *
+-     * These screens have no session menu, so a saved session that cannot have
+-     * been chosen here is not kept: one that is no longer installed (LightDM
+-     * would refuse to start it), one of another shell (with XP and Windows 7
+-     * both installed, the Windows 7 logon screen would otherwise log a user who
+-     * last used XP in to XP, with no way to get to Windows 7: the logon screen
+-     * chooses the shell, the saved session only X11 or Wayland), and LightDM's
+-     * "lightdm-xsession" (the system's default X session, which LightDM records
+-     * for a user who logged in through its usual greeter before this one was
+-     * installed: on a system without a desktop that is a lone terminal, and the
+-     * user could never get to the shell). */
++    /* F1 allows switching between all registered desktops. */
+     gboolean keep = saved && *saved && installed && g_strv_contains((const char *const *)installed, saved) &&
+                     strcmp(saved, "lightdm-xsession") && strcmp(saved, "default");
+-    if (keep && default_session && *default_session) {
+-        char *a = g_str_has_suffix(saved, "-wayland") ? g_strndup(saved, strlen(saved) - 8) : g_strdup(saved);
+-        char *b = g_str_has_suffix(default_session, "-wayland")
+-                      ? g_strndup(default_session, strlen(default_session) - 8) : g_strdup(default_session);
+-        keep = !strcmp(a, b);
+-        g_free(a);
+-        g_free(b);
+-    }
+     return keep ? g_strdup(saved) : default_session && *default_session ? g_strdup(default_session) : NULL;
+ }
+ 
+-char *ldm_session_for(const char *saved)
++const char *ldm_session_name(const char *key)
++{
++    if (!fake)
++        for (GList *item = l.get_sessions(); item; item = item->next)
++            if (!strcmp(key, l.session_get_key(item->data)))
++                return l.session_get_name(item->data);
++    return key;
++}
 +
-     def show_tooltip(self, name):
-         self.tooltip_timer = None
-         if self.screen.dialog and self.screen.dialog_hover == name:
-@@ -331,7 +353,8 @@ def main():
-         config, assets = welcome.setup(cache)
-         # XP's cursors (greeter/cursors.py), for this window and the root.
-         theme = config.get('cursor_theme', 'win4wine-xp')
--        if theme and (Path('/usr/share/icons') / theme / 'cursors/left_ptr').is_file():
-+        if theme and any((Path(root) / theme / 'cursors/left_ptr').is_file()
-+                         for root in os.environ.get('XCURSOR_PATH', '/usr/share/icons').split(':')):
-             # XP's cursors double above 144 DPI.
-             os.environ.update(XCURSOR_THEME=theme, XCURSOR_SIZE='64' if welcome.config_dpi(config) > 144 else '32')
-         import gi
++char **ldm_sessions(void)
+ {
+     if (fake)
+-        return ldm_login_session(saved, fake_sessions, fake_default);
++        return g_strdupv(fake_sessions);
+     GPtrArray *installed = g_ptr_array_new_with_free_func(g_free);
+     for (GList *item = l.get_sessions(); item; item = item->next)
+         g_ptr_array_add(installed, g_strdup(l.session_get_key(item->data)));
+     g_ptr_array_add(installed, NULL);
+-    char *session = ldm_login_session(saved, (char **)installed->pdata, l.get_default_session_hint(greeter));
+-    g_ptr_array_free(installed, TRUE);
++    return (char **)g_ptr_array_free(installed, FALSE);
++}
++
++char *ldm_session_for(const char *saved)
++{
++    char **installed = ldm_sessions();
++    char *session = ldm_login_session(saved, installed, fake ? fake_default : l.get_default_session_hint(greeter));
++    g_strfreev(installed);
+     return session;
+ }
+ 
+diff --git a/greeter/ldm.h b/greeter/ldm.h
+index 81d0d7e..6b6f3de 100644
+--- a/greeter/ldm.h
++++ b/greeter/ldm.h
+@@ -38,6 +38,8 @@ gboolean ldm_is_authenticated(void);
+ /* The session to start for a user who last used SAVED (may be NULL), as
+  * ldm_login_session chooses among the installed ones. */
+ char *ldm_session_for(const char *saved);
++char **ldm_sessions(void);
++const char *ldm_session_name(const char *key);
+ /* Start SESSION; FALSE with *PROBLEM when LightDM refuses. On success the
+  * daemon ends this program. */
+ gboolean ldm_start_session(const char *session, char **problem);
+diff --git a/greeter/permission-xp.c b/greeter/permission-xp.c
+index d4e6e0c..1cda850 100644
+--- a/greeter/permission-xp.c
++++ b/greeter/permission-xp.c
+@@ -119,6 +119,9 @@ static void text(XpDialog *x, cairo_t *cr, const char *string, Rect rect, TextBo
+     if (!strcmp(session_language(), "ja")) {
+         box.family = "MS UI Gothic";
+         box.points = 9;
++    } else if (!strcmp(session_language(), "zh")) {
++        box.family = "SimSun";
++        box.points = 9;
+     }
+     box.dpi = x->dpi;
+     box.loose = TRUE;
+diff --git a/greeter/permission.c b/greeter/permission.c
+index 5e23407..78067dd 100644
+--- a/greeter/permission.c
++++ b/greeter/permission.c
+@@ -123,6 +123,15 @@ const char *word(const char *text)
+         {"Action:", "操作:"}, {"User name:", "ユーザー名:"}, {"Password:", "パスワード:"}, {"Cancel", "キャンセル"},
+         {"User Accounts", "ユーザー アカウント"},
+     };
++    static const char *const chinese[][2] = {
++        {TITLE, "管理员权限"}, {HEADING, "Linux 需要您的许可才能继续"}, {WRONG, "密码不正确。请重试。"},
++        {"Program:", "程序:"}, {"Action:", "操作:"}, {"User name:", "用户名:"}, {"Password:", "密码:"},
++        {"Cancel", "取消"}, {"User Accounts", "用户帐户"},
++    };
++    if (!strcmp(session_language(), "zh"))
++        for (gsize i = 0; i < G_N_ELEMENTS(chinese); i++)
++            if (!strcmp(chinese[i][0], text))
++                return chinese[i][1];
+     if (!strcmp(session_language(), "ja"))
+         for (gsize i = 0; i < G_N_ELEMENTS(japanese); i++)
+             if (!strcmp(japanese[i][0], text))
+@@ -1258,7 +1267,8 @@ int main(int argc, char **argv)
+         } else if (resources) {
+             GArray *languages = res_languages(resources, RT_STRING);
+             for (guint i = 0; i < languages->len; i++)
+-                english &= g_array_index(languages, guint32, i) != 0x411;
++                english &= g_array_index(languages, guint32, i) != 0x411 &&
++                           g_array_index(languages, guint32, i) != 0x804;
+             g_array_unref(languages);
+             res_free(resources);
+             if (english)
+diff --git a/greeter/welcome.c b/greeter/welcome.c
+index 81f170e..9a23090 100644
+--- a/greeter/welcome.c
++++ b/greeter/welcome.c
+@@ -205,11 +205,13 @@ char *json_value(const char *text, const char *key)
+ 
+ int config_dpi(const char *config)
+ {
++    if (!config)
++        return 96;
+     GRegex *regex = g_regex_new("\"dpi\"\\s*:\\s*\"?(-?[0-9]+)\"?\\s*[,}]", 0, 0, NULL);
+     GMatchInfo *match;
+     int dpi = 96;
+ 
+-    if (config && g_regex_match(regex, config, 0, &match)) {
++    if (g_regex_match(regex, config, 0, &match)) {
+         char *number = g_match_info_fetch(match, 1);
+         gint64 value = g_ascii_strtoll(number, NULL, 10);
+         if (value >= 19 && value <= 480)
+@@ -230,7 +232,7 @@ char *welcome_fontconfig(const char *fonts, const char *directory, gboolean engl
+     static const struct {
+         const char *family;
+         int size;
+-    } bitmaps[] = {{"MS UI Gothic", 24}, {"Arial", 17}};
++    } bitmaps[] = {{"MS UI Gothic", 24}, {"Arial", 17}, {"SimSun", 17}};
+     static const char *const hinted[] = {"Arial", "Tahoma", "Franklin Gothic Medium", "Microsoft Sans Serif"};
+ 
+     g_mkdir_with_parents(directory, 0755);
+@@ -308,8 +310,7 @@ PangoContext *text_context(void)
+ Assets *assets_open(const char *root, const char *cache, char **problem)
+ {
+     /* What the screen needs from extract/extract.py's output. */
+-    static const char *const required[] = {"system32/logonui.exe", "system32/msgina.dll", "system32/winlogon.exe",
+-                                           "fonts/msgothic.ttc"};
++    static const char *const required[] = {"system32/logonui.exe", "system32/msgina.dll", "system32/winlogon.exe"};
+     GString *missing = g_string_new(NULL);
+     char *path;
+ 
+@@ -364,16 +365,17 @@ Assets *assets_open(const char *root, const char *cache, char **problem)
+         a->account_face = g_strdup(a->face);
+     }
+     GArray *languages = res_languages(a->logonui, RT_STRING);
++    gboolean chinese = languages->len && g_array_index(languages, guint32, 0) == 0x804;
+     gboolean japanese_first = !languages->len || g_array_index(languages, guint32, 0) == 0x411;
+     a->english = TRUE;
+     for (guint i = 0; i < languages->len; i++)
+-        if (g_array_index(languages, guint32, i) == 0x411)
++        if (chinese || g_array_index(languages, guint32, i) == 0x411)
+             a->english = FALSE;
+     g_array_unref(languages);
+     /* The font of tooltips and balloons (SPI's status font) by the language of
+      * logonui: Japanese XP's MS UI Gothic 9pt, English XP's Tahoma 8pt. */
+-    a->system_face = japanese_first ? "MS UI Gothic" : "Tahoma";
+-    a->system_size = japanese_first ? 9 : 8;
++    a->system_face = chinese ? "SimSun" : japanese_first ? "MS UI Gothic" : "Tahoma";
++    a->system_size = chinese || japanese_first ? 9 : 8;
+     a->dialog = res_dialog(a->msgina, RES_NUMBER(20100), 0);
+ 
+     if (a->english)
+@@ -477,7 +479,8 @@ static const struct {
+     const char *family, *file;
+     int index;
+ } FONT_FILES[] = {{"ms ui gothic", "msgothic.ttc", 2}, {"arial", "arial.ttf", 0}, {"tahoma", "tahoma.ttf", 0},
+-                  {"franklin gothic medium", "framd.ttf", 0}, {"microsoft sans serif", "micross.ttf", 0}};
++                  {"franklin gothic medium", "framd.ttf", 0}, {"microsoft sans serif", "micross.ttf", 0},
++                  {"simsun", "simsun.ttc", 0}, {"nsimsun", "simsun.ttc", 1}, {"simhei", "simhei.ttf", 0}};
+ /* Their own bold and italic faces. English XP media has them; where a face is
+  * missing, GDI simulates the style from the regular one. */
+ static const struct {
+@@ -501,6 +504,9 @@ static int font_index(const char *family)
+  * picks for msgina's "Franklin Gothic". */
+ static char *font_family(const char *name)
+ {
++    if (!strcmp(name, "宋体")) return g_strdup("simsun");
++    if (!strcmp(name, "新宋体")) return g_strdup("nsimsun");
++    if (!strcmp(name, "黑体")) return g_strdup("simhei");
+     char *key = g_utf8_strdown(name, -1);
+ 
+     if (!strcmp(key, "ms shell dlg")) {
+diff --git a/greeter/xp-greeter.c b/greeter/xp-greeter.c
+index d36719e..a0b69d7 100644
+--- a/greeter/xp-greeter.c
++++ b/greeter/xp-greeter.c
+@@ -28,6 +28,7 @@
+ #include <X11/Xlib.h>
+ #include <X11/Xutil.h>
+ 
++#include <gtk/gtk.h>
+ #include "ldm.h"
+ #include "welcome.h"
+ #include "xwin.h"
+@@ -52,6 +53,7 @@ static void log_line(const char *format, ...)
+ }
+ 
+ static WelcomeScreen *screen;
++static char *chosen_session;
+ static const LdmUser *accounts;
+ static Display *d;
+ static Window window;
+@@ -182,7 +184,7 @@ static void log_on(int index)
+         cairo_surface_destroy(surface);
+         XCloseDisplay(other);
+     }
+-    char *session = ldm_session_for(accounts[index].session);
++    char *session = chosen_session ? g_strdup(chosen_session) : ldm_session_for(accounts[index].session);
+     if (!ldm_start_session(session, &problem)) {
+         log_line("cannot start session %s: %s", session ? session : "(default)", problem);
+         g_free(problem);
+@@ -394,6 +396,49 @@ static gboolean is(const char *name, const char *a, const char *b, const char *c
+     return !strcmp(name, a) || (b && !strcmp(name, b)) || (c && !strcmp(name, c));
+ }
+ 
++static gboolean session_key(GtkWidget *combo, GdkEventKey *event, gpointer dialog)
++{
++    (void)combo;
++    if (event->keyval != GDK_KEY_Return && event->keyval != GDK_KEY_KP_Enter)
++        return FALSE;
++    gtk_dialog_response(GTK_DIALOG(dialog), GTK_RESPONSE_OK);
++    return TRUE;
++}
++
++static void choose_session(void)
++{
++    if (!gtk_init_check(NULL, NULL))
++        return;
++    GtkWidget *dialog = gtk_dialog_new_with_buttons("选择桌面会话", NULL, GTK_DIALOG_MODAL,
++                                                   "取消", GTK_RESPONSE_CANCEL, "确定", GTK_RESPONSE_OK, NULL);
++    gtk_window_set_position(GTK_WINDOW(dialog), GTK_WIN_POS_CENTER_ALWAYS);
++    gtk_window_set_keep_above(GTK_WINDOW(dialog), TRUE);
++    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_OK);
++    GtkWidget *combo = gtk_combo_box_text_new();
++    g_signal_connect(combo, "key-press-event", G_CALLBACK(session_key), dialog);
++    char **sessions = ldm_sessions();
++    for (char **p = sessions; p && *p; p++)
++        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), *p, ldm_session_name(*p));
++    char *saved = ldm_session_for(screen->selected >= 0 ? accounts[screen->selected].session : NULL);
++    if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), chosen_session ? chosen_session : saved))
++        gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 0);
++    g_free(saved);
++    g_strfreev(sessions);
++    GtkWidget *area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
++    gtk_container_set_border_width(GTK_CONTAINER(area), 12);
++    gtk_container_add(GTK_CONTAINER(area), combo);
++    gtk_widget_show_all(dialog);
++    gtk_window_present(GTK_WINDOW(dialog));
++    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
++        g_free(chosen_session);
++        chosen_session = g_strdup(gtk_combo_box_get_active_id(GTK_COMBO_BOX(combo)));
++    }
++    gtk_widget_destroy(dialog);
++    XSetInputFocus(d, window, RevertToPointerRoot, CurrentTime);
++    XFlush(d);
++    refresh();
++}
++
+ /* A key by its X keysym name, with the character it types (0 for none). */
+ static void key(const char *name, gunichar character)
+ {
+@@ -426,6 +471,10 @@ static void key(const char *name, gunichar character)
+     }
+     if (screen->mode != MODE_LIST)
+         return;
++    if (!strcmp(name, "F1")) {
++        choose_session();
++        return;
++    }
+     if (screen->selected >= 0 && screen->prompt) {
+         if (is(name, "Return", "KP_Enter", NULL)) {
+             submit();
+@@ -523,7 +572,7 @@ int main(int argc, char **argv)
+     }
+ 
+     /* The files and the configuration; without them the usual greeter. */
+-    if (g_file_get_contents(WELCOME_CONFIG, &config, NULL, NULL)) {
++    if (!assets_option && g_file_get_contents(WELCOME_CONFIG, &config, NULL, NULL)) {
+         root = json_value(config, "assets");
+         picture_name = json_value(config, "picture");
+         theme = json_value(config, "cursor_theme");
+@@ -541,7 +590,7 @@ int main(int argc, char **argv)
+     /* XP's cursors (greeter/cursors.c), for this window and the root. */
+     if (!theme)
+         theme = g_strdup("win4wine-xp");
+-    char *arrow = g_strdup_printf("/usr/share/icons/%s/cursors/left_ptr", theme);
++    char *arrow = g_strdup_printf("/var/lib/win4wine/greeter/icons/%s/cursors/left_ptr", theme);
+     if (*theme && g_file_test(arrow, G_FILE_TEST_IS_REGULAR)) {
+         g_setenv("XCURSOR_THEME", theme, TRUE);
+         g_setenv("XCURSOR_SIZE", dpi > 144 ? "64" : "32", TRUE);   /* XP's cursors double above 144 DPI */
+diff --git a/greeter/xp-lock.c b/greeter/xp-lock.c
+index ee589ea..fdf1b4c 100644
+--- a/greeter/xp-lock.c
++++ b/greeter/xp-lock.c
+@@ -156,8 +156,8 @@ static gboolean setup(const char *assets_option, int dpi)
+     char *config = NULL, *root = NULL, *picture_name = NULL, *problem = NULL, *display;
+     struct passwd *entry = getpwuid(getuid());
+ 
+-    if (g_file_get_contents(CONFIG, &config, NULL, NULL) || !assets_option) {
+-        if (!config) {
++    if (!assets_option) {
++        if (!g_file_get_contents(CONFIG, &config, NULL, NULL)) {
+             log_line("cannot lock the screen: %s is missing", CONFIG);
+             return FALSE;
+         }
+diff --git a/greeter/xp-splash.c b/greeter/xp-splash.c
+index 3e93b33..891efff 100644
+--- a/greeter/xp-splash.c
++++ b/greeter/xp-splash.c
+@@ -85,7 +85,7 @@ int main(int argc, char **argv)
+ 
+     /* The greeter's configuration; without it ASSETS stands for it. */
+     char *config = NULL, *root = NULL, *picture_name = NULL, *problem = NULL;
+-    if (g_file_get_contents(WELCOME_CONFIG, &config, NULL, NULL)) {
++    if (!assets_option && g_file_get_contents(WELCOME_CONFIG, &config, NULL, NULL)) {
+         root = json_value(config, "assets");
+         picture_name = json_value(config, "picture");
+     } else if (assets_option)
 diff --git a/prefix/create.py b/prefix/create.py
 index 0bcbc12..53e07a5 100755
 --- a/prefix/create.py
@@ -275,74 +485,20 @@ index 0bcbc12..53e07a5 100755
              raise SystemExit(f'Missing {name}: re-extract local media for the classic baseline')
      dest.parent.mkdir(parents=True, exist_ok=True)
 diff --git a/prefix/extras.py b/prefix/extras.py
-index 38f78d5..0632f46 100644
+index 3af34a8..f50f67b 100644
 --- a/prefix/extras.py
 +++ b/prefix/extras.py
-@@ -43,7 +43,7 @@ import xp_schemes
- ROOT = Path(__file__).resolve().parents[1]
- BRIDGE = ROOT / '.local/bridge'
- # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
--VERSION = '32'
-+VERSION = '32-nixos-1'
- MARKER = '.xp-extras'
- # What goes from .local/bridge to C:\xp\bin.
- HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
-@@ -158,6 +158,8 @@ def xp_explorer():
+@@ -235,6 +235,8 @@ def xp_explorer():
  WORDS = {
      'ja': {'Open in Linux Terminal': 'Linux の端末で開く', 'Disc Image File': 'ディスク イメージ ファイル',
             '&Mount': 'マウント(&M)'},
 +    'zh_CN': {'Open in Linux Terminal': '在 Linux 终端中打开', 'Disc Image File': '光盘映像文件',
 +              '&Mount': '挂载(&M)'},
  }
-
-
-@@ -168,6 +170,17 @@ def registry(xpx, language='en'):
-     def word(text):
-         return words.get(text, text)
-     r = xpx.Reg()
-+    # Expose the host's MIME associations without taking over native app associations.
-+    launcher = r'"C:\xp\bin\linux-launch.exe" --open "%1"'
-+    for kind in ('*', 'Unknown'):
-+        verb = rf'HKCR\{kind}\shell\win4wine-open'
-+        r.add(verb, None, '用 Linux 应用打开' if language == 'zh_CN' else 'Open with Linux')
-+        r.add(verb + r'\command', None, launcher)
-+    r.add(r'HKCR\Unknown\shell', None, 'win4wine-open')
-+    # Wine's PDF association normally uses winebrowser, which can pick a browser
-+    # without consulting the user's MIME configuration.
-+    for kind in ('pdffile', 'txtfile'):
-+        r.add(rf'HKCR\{kind}\shell\open\command', None, launcher)
-     cu = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\'
-     advanced = cu + r'Explorer\Advanced'
-     # XP's Internet Explorer 6 (and the Linux browser stand-in, also named
-@@ -633,15 +646,21 @@ def stage(prefix, xpx=None):
-     Explorer's, the COM proxies over Wine's, the Regional and Language
-     Options over Wine's intl.cpl, the network dialogs, XP's settings dialogs and
-     the SP2 strings."""
--    (xpx or xp_explorer()).stage(prefix)
--    # The helpers as bridge-wm/build.sh last built them.
--    system = prefix / 'drive_c/windows/syswow64'
--    for helper, folder in [(h, prefix / 'drive_c/xp/bin') for h in HELPERS] + [(h, system) for h in SYSTEM_HELPERS]:
--        source, target = BRIDGE / helper, folder / helper
-+    windows = prefix / 'drive_c/windows'
-+    system = windows / 'syswow64'
-+    helpers = [(h, prefix / 'drive_c/xp/bin' / h) for h in HELPERS]
-+    helpers += [(h, system / h) for h in SYSTEM_HELPERS]
-+    # Control Panel links run syswow64's rundll32. Run it from the Windows
-+    # directory so Wine patch 0149 selects XP's Common Controls 6 there.
-+    helpers += [('rundll32-wine.exe', windows / 'rundll32.exe'),
-+                ('rundll32.exe', system / 'rundll32.exe')]
-+    for helper, target in helpers:
-+        source = BRIDGE / helper
-         if source.is_file() and target.parent.is_dir() and not same(source, target):
-             temporary = target.with_name(f'.{helper}.new')
-             shutil.copyfile(source, temporary)
-             temporary.replace(target)
-+    (xpx or xp_explorer()).stage(prefix)
-     for name in INTL + COM + NETWORK + PRINT + SETTINGS + (SHARING, SP2_STRINGS):
-         source, target = prefix / 'drive_c/xp/native' / name, system / name
-         if source.is_file() and not same(source, target):
+ 
+ 
 diff --git a/prefix/registry.py b/prefix/registry.py
-index 77333b3..c2640cc 100644
+index dcc46cb..3fb4a49 100644
 --- a/prefix/registry.py
 +++ b/prefix/registry.py
 @@ -14,7 +14,10 @@ UNIX_ROOT = '{9D20AAE8-0625-44B0-9CA7-71889C2254D9}'
@@ -354,19 +510,18 @@ index 77333b3..c2640cc 100644
 +    'ja': ('MS UI Gothic', -12), 'en': ('Tahoma', -11),
 +    'de': ('Tahoma', -11), 'zh_CN': ('SimSun', -12),
 +}
-
-
+ 
+ 
  def shell_view(args):
-@@ -187,12 +190,20 @@ def install(run, exists, language='ja'):
+@@ -187,12 +190,19 @@ def install(run, exists, language='ja'):
      # machine; Wine's conhost would take a TrueType fixed-pitch font instead.
      if not exists(marker, 'ConsoleFont'):
          console = r'HKCU\Console'
 -        font = (('MS Gothic', '0x00120008', '0x36') if japanese else ('Terminal', '0x000c0008', '0x30'))
 +        font = {
 +            'ja': ('MS Gothic', '0x00120008', '0x36'),
-+            'en': ('Terminal', '0x000c0008', '0x30'),
 +            'zh_CN': ('NSimSun', '0x00100008', '0x36'),
-+        }[language]
++        }.get(language, ('Terminal', '0x000c0008', '0x30'))
          for name, kind, value in (('FaceName', 'REG_SZ', font[0]), ('FontSize', 'REG_DWORD', font[1]),
                                    ('FontFamily', 'REG_DWORD', font[2]), ('FontWeight', 'REG_DWORD', '400')):
              run('reg', 'add', console, '/v', name, '/t', kind, '/d', value, '/f')
@@ -376,15 +531,15 @@ index 77333b3..c2640cc 100644
 +        for alias in ('MS Shell Dlg', 'MS Shell Dlg 2'):
 +            run('reg', 'add', r'HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes',
 +                '/v', alias, '/t', 'REG_SZ', '/d', 'SimSun', '/f', '/reg:64')
-+    elif language == 'en':
++    elif not japanese:
          # English XP maps MS Shell Dlg to Microsoft Sans Serif (its micross.ttf,
          # extracted for English media); Wine's default for code page 1252 is
          # Tahoma. Wine reads the 64-bit view and rewrites the value only when
 diff --git a/prefix/stage.py b/prefix/stage.py
-index 7ca1bca..4017dc1 100755
+index 9f078ed..e7ade43 100755
 --- a/prefix/stage.py
 +++ b/prefix/stage.py
-@@ -268,7 +268,10 @@ def stage_folders(prefix, wine):
+@@ -273,7 +273,10 @@ def stage_folders(prefix, wine):
  # ShowDesktop string of the Japanese, English and German media) and the command
  # file's documented format. Its icon is XP Explorer's, whose fourth icon is
  # Show Desktop's; "explorer.exe" would be Wine's own explorer.
@@ -395,255 +550,215 @@ index 7ca1bca..4017dc1 100755
 +}
  SHOW_DESKTOP_COMMAND = ('[Shell]', 'Command=2', r'IconFile=C:\xp\xp-explorer.exe,3',
                          '[Taskbar]', 'Command=ToggleDesktop')
-
-diff --git a/session/keyboard.py b/session/keyboard.py
-index 5355ac5..2129a33 100644
---- a/session/keyboard.py
-+++ b/session/keyboard.py
-@@ -47,6 +47,7 @@ LAYOUTS = {
-     '00000425': ('ee', ''), '00000426': ('lv', ''), '00000427': ('lt', ''), '0000040d': ('il', ''),
-     '00000401': ('ara', ''), '00000429': ('ir', ''), '0000041e': ('th', ''), '0000042a': ('vn', ''),
-     '00000411': ('jp', ''), 'e0010411': ('jp', ''), '00000412': ('kr', ''), 'e0010412': ('kr', ''),
-+    '00000804': ('cn', ''),
-     '00000437': ('ge', ''), '0000042b': ('am', ''), '0000042f': ('mk', ''), '0000041c': ('al', ''),
-     '00000439': ('in', ''), '00000438': ('fo', ''), '0000043f': ('kz', ''),
+ 
+diff --git a/session/keyboard.c b/session/keyboard.c
+index 8ed70b6..42ac5bd 100644
+--- a/session/keyboard.c
++++ b/session/keyboard.c
+@@ -50,6 +50,7 @@ static const char *const LAYOUTS[][3] = {
+     { "00000423", "by", "" }, { "00000408", "gr", "" }, { "0000041f", "tr", "" }, { "0001041f", "tr", "f" },
+     { "00000425", "ee", "" }, { "00000426", "lv", "" }, { "00000427", "lt", "" }, { "0000040d", "il", "" },
+     { "00000401", "ara", "" }, { "00000429", "ir", "" }, { "0000041e", "th", "" }, { "0000042a", "vn", "" },
++    { "00000804", "cn", "" },
+     { "00000411", "jp", "" }, { "e0010411", "jp", "" }, { "00000412", "kr", "" }, { "e0010412", "kr", "" },
+     { "00000437", "ge", "" }, { "0000042b", "am", "" }, { "0000042f", "mk", "" }, { "0000041c", "al", "" },
+     { "00000439", "in", "" }, { "00000438", "fo", "" }, { "0000043f", "kz", "" },
+diff --git a/session/linux-apps.c b/session/linux-apps.c
+index 559f1aa..5cd879a 100644
+--- a/session/linux-apps.c
++++ b/session/linux-apps.c
+@@ -44,23 +44,23 @@
+ static const int ICON_SIZES[] = { 16, 32, 48 };
+ 
+ /* XDG main categories to Start menu folders, as on XP where one exists
+- * (Japanese, other languages). The first category of an entry that is listed
++ * (Japanese, English, Simplified Chinese). The first category of an entry that is listed
+  * here decides; TerminalEmulator goes with XP's command prompt. */
+-static const char *const FOLDERS[][3] = {
+-    { "TerminalEmulator", "アクセサリ", "Accessories" },
+-    { "AudioVideo", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment" },
+-    { "Audio", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment" },
+-    { "Video", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment" },
+-    { "Development", "開発", "Development" },
+-    { "Education", "教育", "Education" },
+-    { "Game", "ゲーム", "Games" },
+-    { "Graphics", "グラフィックス", "Graphics" },
+-    { "Network", "インターネット", "Internet" },
+-    { "Office", "オフィス", "Office" },
+-    { "Science", "科学", "Science" },
+-    { "Settings", "設定", "Settings" },
+-    { "System", "アクセサリ\\システム ツール", "Accessories\\System Tools" },
+-    { "Utility", "アクセサリ", "Accessories" },
++static const char *const FOLDERS[][4] = {
++    { "TerminalEmulator", "アクセサリ", "Accessories", "附件" },
++    { "AudioVideo", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "附件\\娱乐" },
++    { "Audio", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "附件\\娱乐" },
++    { "Video", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "附件\\娱乐" },
++    { "Development", "開発", "Development", "开发" },
++    { "Education", "教育", "Education", "教育" },
++    { "Game", "ゲーム", "Games", "游戏" },
++    { "Graphics", "グラフィックス", "Graphics", "图形" },
++    { "Network", "インターネット", "Internet", "互联网" },
++    { "Office", "オフィス", "Office", "办公" },
++    { "Science", "科学", "Science", "科学" },
++    { "Settings", "設定", "Settings", "设置" },
++    { "System", "アクセサリ\\システム ツール", "Accessories\\System Tools", "附件\\系统工具" },
++    { "Utility", "アクセサリ", "Accessories", "附件" },
+ };
+ 
+ /* Desktop entries ------------------------------------------------------------ */
+@@ -389,13 +389,13 @@ static char **command(GHashTable *entry, const char *path)
+     return args;
  }
-diff --git a/session/linux-launch.c b/session/linux-launch.c
-index 3dc388a..9ee6f94 100644
---- a/session/linux-launch.c
-+++ b/session/linux-launch.c
-@@ -170,6 +170,9 @@ static WCHAR *unquoted(WCHAR *path)
-
- typedef char *(CDECL *unix_file_name)(const WCHAR *);
-
-+/* Wine's Unix code page, in which its Unix file names are. */
-+#define CP_UNIXCP 65010
-+
- /* The Unix name of the Windows path, to be freed with HeapFree, or NULL. */
- static char *unix_name(const WCHAR *path)
+ 
+-static const char *folder(GHashTable *entry, bool japanese)
++static const char *folder(GHashTable *entry, int column)
  {
-@@ -216,9 +219,6 @@ static int terminal(WCHAR *path)
-  * EeePC 0.3 s and 0.8 s were too short and 1.5 s enough. */
- #define SETTLE_MS 2000
-
--/* Wine's Unix code page, in which its Unix file names are. */
--#define CP_UNIXCP 65010
--
- /* Wine's own request to mountmgr.sys (include/ddk/mountmgr.h): what a drive letter stands for. */
- #define IOCTL_MOUNTMGR_QUERY_UNIX_DRIVE CTL_CODE('m', 33, METHOD_BUFFERED, FILE_READ_ACCESS)
- struct unix_drive
-@@ -262,6 +262,20 @@ static BOOL append_argument(WCHAR *line, size_t size, const char *name)
-     return TRUE;
+     char **categories = strings(entry, "Categories");
+     const char *result = "";
+     for (size_t i = 0; i < G_N_ELEMENTS(FOLDERS) && !*result; i++)
+         if (g_strv_contains((const char *const *)categories, FOLDERS[i][0]))
+-            result = FOLDERS[i][japanese ? 1 : 2];
++            result = FOLDERS[i][column];
+     g_strfreev(categories);
+     return result;
  }
-
-+static int open_linux_file(WCHAR *path)
-+{
-+    WCHAR full[MAX_PATH], line[2 * MAX_PATH + 64] = L"/usr/bin/env -u WINEDEBUG xdg-open";
-+    DWORD size = GetFullPathNameW(unquoted(path), ARRAYSIZE(full), full, NULL);
-+    char *name;
-+    BOOL quoted;
-+
-+    if (!size || size >= ARRAYSIZE(full) || GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES ||
-+        !(name = unix_name(full))) return 2;
-+    quoted = append_argument(line, ARRAYSIZE(line), name);
-+    HeapFree(GetProcessHeap(), 0, name);
-+    return quoted ? start(line, NULL) : 2;
-+}
-+
- /* Wait for iso_mount.py to put its result into FILE, and read it. */
- static BOOL read_result(const WCHAR *file, char *text, DWORD size)
+@@ -984,7 +984,7 @@ static char *launcher_name(const char *file_id)
+     return g_string_free(out, FALSE);
+ }
+ 
+-static bool JAPANESE;
++static int folder_column;
+ 
+ /* file ID -> Item for the current desktop entries. */
+ static GHashTable *wanted(void)
+@@ -1004,7 +1004,7 @@ static GHashTable *wanted(void)
+             g_free(name);
+             continue;
+         }
+-        const char *directory = folder(f->entry, JAPANESE);
++        const char *directory = folder(f->entry, folder_column);
+         char *link = g_strdup_printf("%s (Linux)", name);
+         for (int number = 2;; number++) {
+             char *lower = g_utf8_strdown(link, -1), *key = g_strdup_printf("%s\x01%s", directory, lower);
+@@ -1577,7 +1577,8 @@ static int usage(void)
+ int main(int argc, char **argv)
  {
-@@ -448,6 +462,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *unused, int s
-     static const WCHAR unreachable_option[] = L"--unreachable ";
-     static const WCHAR terminal_option[] = L"--terminal ";
-     static const WCHAR mount_option[] = L"--mount-iso ";
-+    static const WCHAR open_option[] = L"--open ";
-     /* The XP session's debug channels are for its own logs, not for Linux programs. */
-     static const WCHAR prefix[] = L"/usr/bin/env -u WINEDEBUG ";
-     WCHAR *rest = arguments(GetCommandLineW()), *line;
-@@ -460,6 +475,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *unused, int s
-         return terminal(rest + wcslen(terminal_option));
-     if (!wcsncmp(rest, mount_option, wcslen(mount_option)))
-         return mount_iso(rest + wcslen(mount_option));
-+    if (!wcsncmp(rest, open_option, wcslen(open_option)))
-+        return open_linux_file(rest + wcslen(open_option));
-     if (!*rest || !(line = malloc(length * sizeof(WCHAR)))) return 2;
-     wcscpy(line, prefix);
-     wcscat(line, rest);
-diff --git a/session/linux_apps.py b/session/linux_apps.py
-index e90384c..6426958 100644
---- a/session/linux_apps.py
-+++ b/session/linux_apps.py
-@@ -32,23 +32,23 @@ STATE = 'drive_c/xp/linux-apps'
- WINDOWS_STATE = r'C:\xp\linux-apps'
- ICON_SIZES = (16, 32, 48)
- # XDG main categories to Start menu folders, as on XP where one exists
--# (Japanese, other languages). The first category of an entry that is
-+# (Japanese, English, Simplified Chinese). The first category of an entry that is
- # listed here decides; TerminalEmulator goes with XP's command prompt.
- FOLDERS = (
--    ('TerminalEmulator', ('アクセサリ', 'Accessories')),
--    ('AudioVideo', (r'アクセサリ\エンターテイメント', r'Accessories\Entertainment')),
--    ('Audio', (r'アクセサリ\エンターテイメント', r'Accessories\Entertainment')),
--    ('Video', (r'アクセサリ\エンターテイメント', r'Accessories\Entertainment')),
--    ('Development', ('開発', 'Development')),
--    ('Education', ('教育', 'Education')),
--    ('Game', ('ゲーム', 'Games')),
--    ('Graphics', ('グラフィックス', 'Graphics')),
--    ('Network', ('インターネット', 'Internet')),
--    ('Office', ('オフィス', 'Office')),
--    ('Science', ('科学', 'Science')),
--    ('Settings', ('設定', 'Settings')),
--    ('System', (r'アクセサリ\システム ツール', r'Accessories\System Tools')),
--    ('Utility', ('アクセサリ', 'Accessories')),
-+    ('TerminalEmulator', ('アクセサリ', 'Accessories', '附件')),
-+    ('AudioVideo', (r'アクセサリ\エンターテイメント', r'Accessories\Entertainment', r'附件\娱乐')),
-+    ('Audio', (r'アクセサリ\エンターテイメント', r'Accessories\Entertainment', r'附件\娱乐')),
-+    ('Video', (r'アクセサリ\エンターテイメント', r'Accessories\Entertainment', r'附件\娱乐')),
-+    ('Development', ('開発', 'Development', '开发')),
-+    ('Education', ('教育', 'Education', '教育')),
-+    ('Game', ('ゲーム', 'Games', '游戏')),
-+    ('Graphics', ('グラフィックス', 'Graphics', '图形')),
-+    ('Network', ('インターネット', 'Internet', '互联网')),
-+    ('Office', ('オフィス', 'Office', '办公')),
-+    ('Science', ('科学', 'Science', '科学')),
-+    ('Settings', ('設定', 'Settings', '设置')),
-+    ('System', (r'アクセサリ\システム ツール', r'Accessories\System Tools', r'附件\系统工具')),
-+    ('Utility', ('アクセサリ', 'Accessories', '附件')),
- )
- INVALID = str.maketrans({c: '_' for c in '\\/:*?"<>|'} | {chr(c): None for c in range(32)})
-
-@@ -219,11 +219,11 @@ def command(entry, path, locales):
-     return args
-
-
--def folder(entry, japanese):
-+def folder(entry, language):
-     categories = strings(entry, 'Categories')
-     for category, names in FOLDERS:
-         if category in categories:
--            return names[0 if japanese else 1]
-+            return names[{'ja': 0, 'en': 1, 'zh_CN': 2}[language]]
-     return ''
-
-
-@@ -432,7 +432,8 @@ class Menu:
-         self.programs = prefix / PROGRAMS
-         self.state_dir = prefix / STATE
-         self.state_file = self.state_dir / 'state.json'
--        self.japanese = (locale_names() or ['C'])[-1] == 'ja'
-+        locales = locale_names()
-+        self.language = next((lang for lang in locales if lang in ('ja', 'zh_CN')), 'en')
-
-     def load(self):
-         try:
-@@ -514,7 +515,7 @@ class Menu:
-             name = (localized(entry, 'Name', locales) or '').translate(INVALID).strip(' .')
-             if not args or not name:
-                 continue
--            directory = folder(entry, self.japanese)
-+            directory = folder(entry, self.language)
-             link = f'{name} (Linux)'
-             number = 2
-             while (directory, link.lower()) in used:
-diff --git a/session/supervisor.py b/session/supervisor.py
-index a27a43c..a07af3f 100755
---- a/session/supervisor.py
-+++ b/session/supervisor.py
-@@ -114,9 +114,8 @@ class Session:
-             self.env.update(XCURSOR_THEME=self.cursor_theme)
-         else:
-             self.cursor_theme = None
--        # Linux applications take the XP shell's UI font: MS UI Gothic on
--        # Japanese XP, Tahoma on Western XP (the prefix's "language").
--        self.linux_font = config.get('linux_font', 'MS UI Gothic' if self.language() == 'ja' else 'Tahoma')
-+        fonts = {'ja': 'MS UI Gothic', 'zh_CN': 'SimSun'}
-+        self.linux_font = config.get('linux_font', fonts.get(self.language(), 'Tahoma'))
-         self.linux_menu = config.get('linux_menu', True)
-         # Devices on the local network in My Network Places (session/network-places.c):
-         # true, false, or its options ("show", "limit", "grace").
+     LOCALES = locale_names();
+-    JAPANESE = LOCALES[0] && !strcmp(LOCALES[g_strv_length(LOCALES) - 1], "ja");
++    folder_column = g_strv_contains((const char *const *)LOCALES, "ja") ? 1 :
++                    g_strv_contains((const char *const *)LOCALES, "zh_CN") ? 3 : 2;
+     if (argc == 2 && !strcmp(argv[1], "--wanted")) {
+         print_wanted();
+         return 0;
+diff --git a/session/supervisor.c b/session/supervisor.c
+index 6a41a03..f958660 100644
+--- a/session/supervisor.c
++++ b/session/supervisor.c
+@@ -1821,11 +1821,11 @@ static void setup(const char *config_path)
+         S.env = env_set(S.env, "XCURSOR_THEME", theme_name);
+     }
+     /* Linux applications take the XP shell's UI font: MS UI Gothic on
+-     * Japanese XP, Tahoma on Western XP (the prefix's "language"). */
++     * Japanese XP, SimSun on Chinese XP, Tahoma on Western XP (the prefix's "language"). */
+     char *lang = language();
+     Json *font = json_get(S.config, "linux_font");
+     if (!font)
+-        S.linux_font = g_strdup(!strcmp(lang, "ja") ? "MS UI Gothic" : "Tahoma");
++        S.linux_font = g_strdup(!strcmp(lang, "ja") ? "MS UI Gothic" : !strcmp(lang, "zh_CN") ? "SimSun" : "Tahoma");
+     else if (font->type == J_STRING && *font->string)
+         S.linux_font = g_strdup(font->string);
+     g_free(lang);
+diff --git a/tests/greeter_session.py b/tests/greeter_session.py
+index 0317d66..4069e27 100755
+--- a/tests/greeter_session.py
++++ b/tests/greeter_session.py
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env python3
+ """The session the logon screens start (greeter/ldm.c ldm_login_session): the
+-screen's own shell, X11 or Wayland as the user last chose. Asked of
++the last registered desktop selected by the user. Asked of
+ .local/bridge/xp-greeter (bridge-wm/build.sh), or $WIN4WINE_XP_GREETER."""
+ import os
+ from pathlib import Path
+@@ -11,7 +11,7 @@ import unittest
+ ROOT = Path(__file__).resolve().parents[1]
+ GREETER = os.environ.get('WIN4WINE_XP_GREETER', str(ROOT / '.local/bridge/xp-greeter'))
+ INSTALLED = ['xp-shell', 'xp-shell-wayland', 'windows7-shell', 'windows7-shell-wayland', 'reactos-shell',
+-             'lightdm-xsession']
++             'plasma', 'lightdm-xsession']
+ 
+ 
+ class LoginSession(unittest.TestCase):
+@@ -26,10 +26,9 @@ class LoginSession(unittest.TestCase):
+         self.assertEqual(self.session('xp-shell', 'xp-shell-wayland'), 'xp-shell')
+ 
+     def test_other_shell(self):
+-        # XP and Windows 7 both installed: the Windows 7 logon screen starts Windows 7
+-        self.assertEqual(self.session('xp-shell', 'windows7-shell'), 'windows7-shell')
+-        self.assertEqual(self.session('windows7-shell-wayland', 'xp-shell'), 'xp-shell')
+-        self.assertEqual(self.session('xp-shell', 'reactos-shell'), 'reactos-shell')
++        self.assertEqual(self.session('xp-shell', 'windows7-shell'), 'xp-shell')
++        self.assertEqual(self.session('windows7-shell-wayland', 'xp-shell'), 'windows7-shell-wayland')
++        self.assertEqual(self.session('plasma', 'xp-shell-wayland'), 'plasma')
+ 
+     def test_not_kept(self):
+         self.assertEqual(self.session(None, 'windows7-shell'), 'windows7-shell')
 diff --git a/tests/linux_apps.py b/tests/linux_apps.py
-index c21b275..9dbac67 100644
+index e27bf5e..9a6b02d 100644
 --- a/tests/linux_apps.py
 +++ b/tests/linux_apps.py
-@@ -82,7 +82,7 @@ def check_offline(base):
-     os.environ.pop('LC_ALL', None)
-     os.environ.pop('LC_MESSAGES', None)
-     menu = linux_apps.Menu.__new__(linux_apps.Menu)
--    menu.japanese = True
-+    menu.language = 'ja'
-     wanted = menu.wanted()
-     links = {k: v['link'] for k, v in wanted.items()}
-     terminal = 'x-terminal-emulator' if linux_apps.shutil.which('x-terminal-emulator') else 'xterm'
-diff --git a/wayland/labwc/rc.xml b/wayland/labwc/rc.xml
-index 02f4d77..29068ab 100644
---- a/wayland/labwc/rc.xml
-+++ b/wayland/labwc/rc.xml
-@@ -27,6 +27,7 @@
-   </resistance>
-   <keyboard>
-     <keybind key="A-F4"><action name="Close" /></keybind>
-+    <keybind key="Print"><action name="Execute" command="win4wine screenshot" /></keybind>
-   </keyboard>
-   <mouse>
-     <default />
-diff --git a/wayland/session.sh b/wayland/session.sh
-index 4e7783b..50be8c2 100755
---- a/wayland/session.sh
-+++ b/wayland/session.sh
-@@ -8,6 +8,7 @@ labwc=${1:?Usage: session.sh LABWC [SUPERVISOR OPTIONS]}
- shift
- root=$(cd -- "$(dirname -- "$0")/.." && pwd)
- ipc=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/win4wine-$(id -u)-XXXXXX")
-+trap 'rm -rf -- "$ipc"' EXIT
- export WIN4WINE_IPC=$ipc XDG_CURRENT_DESKTOP=XP-Shell XDG_SESSION_DESKTOP=xp-shell
- command=$(printf ' %q' python3 "$root/session/supervisor.py" "$@")
- # Opt-in window snapping (session.json "window_snap"): labwc moves Wine's
-@@ -21,10 +22,23 @@ for argument in "$@"; do
- done
- # A copy of rc.xml, which the mouse and keyboard settings change (session/settings.py).
- rc=$ipc/rc.xml
--cp "$root/wayland/labwc/rc.xml" "$rc"
--if python3 -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1])).get("window_snap"))' "$config" 2>/dev/null; then
--    sed -i -e 's|<range>0</range>|<range>1</range>|' -e 's|<topMaximize>no</topMaximize>|<topMaximize>yes</topMaximize>|' "$rc"
--fi
-+python3 - "$config" "$root/wayland/labwc/rc.xml" "$rc" <<'PY'
-+import json
-+from pathlib import Path
-+import sys
-+import xml.etree.ElementTree as ET
-+
-+config, source, target = map(Path, sys.argv[1:])
-+settings = json.loads(config.read_text()) if config.is_file() else {}
-+tree = ET.parse(source)
-+if settings.get('window_snap'):
-+    tree.find('snapping/range').text = '1'
-+    tree.find('snapping/topMaximize').text = 'yes'
-+if settings.get('disable_touchscreen'):
-+    device = ET.SubElement(ET.SubElement(tree.getroot(), 'libinput'), 'device', category='touch')
-+    ET.SubElement(device, 'sendEventsMode').text = 'no'
-+tree.write(target, encoding='utf-8', xml_declaration=True)
-+PY
- export WIN4WINE_LABWC_RC=$rc
- # labwc's configuration directory, with the keyboard layout of XP's input
- # languages in its environment file; the supervisor rewrites it when they
-@@ -39,7 +53,4 @@ if [[ -n $prefix && -f $prefix/xp-shell.json ]]; then
-     python3 "$root/session/keyboard.py" env "$prefix" > "$labwc_config/environment" || true
- fi
- export WIN4WINE_LABWC_ENV=$labwc_config/environment
--status=0
--"$labwc" -C "$labwc_config" -c "$rc" -S "$command" || status=$?
--rm -rf -- "$ipc"
--exit $status
-+"$labwc" -C "$labwc_config" -c "$rc" -S "$command"
+@@ -106,6 +106,11 @@ def check_offline(base):
+         'launch.desktop': 'アクセサリ\\Launch (Linux).lnk',
+     }
+     assert links == expected, links
++    os.environ['LANG'] = 'zh_CN.UTF-8'
++    chinese = json.loads(linux_apps('--wanted').stdout)
++    assert chinese['top.desktop']['link'] == '附件\\系统工具\\Top (Linux).lnk'
++    assert chinese['browser.desktop']['link'] == '互联网\\Browser (Linux).lnk'
++    os.environ['LANG'] = 'ja_JP.UTF-8'
+     assert wanted['editor.desktop']['arguments'] == 'true', wanted['editor.desktop']
+     assert wanted['editor.desktop']['description'] == 'Edit text'
+     assert wanted['browser.desktop']['arguments'] == 'true --name=Browser', wanted['browser.desktop']
+diff --git a/tests/xp_greeter.py b/tests/xp_greeter.py
+index 038381b..a39ac05 100644
+--- a/tests/xp_greeter.py
++++ b/tests/xp_greeter.py
+@@ -156,8 +156,8 @@ class Greeter(unittest.TestCase):
+         self.xdo('mousemove', go[0] + 5, go[1] + 5)
+         self.xdo('click', 1)
+         self.assertEqual(self.greeter.wait(timeout=10), 0)
+-        # The saved session of another shell is not kept: the greeter's own.
+-        self.assertEqual(self.log(), ['session ben xp-shell'])
++        # F1 allows choosing other registered desktops as well.
++        self.assertEqual(self.log(), ['session ben windows7-shell'])
+         # The Welcome screen stays on the root window while the session starts.
+         self.assertIn('ESETROOT_PMAP_ID(PIXMAP)', self.tool('xprop', '-root'))
+         self.check('logon', mode='logon', selected=1, prompt=False, status=self.status_line())
+diff --git a/xp-explorer/helpers/linuxcols.c b/xp-explorer/helpers/linuxcols.c
+index bd3e0e6..60ea5a7 100644
+--- a/xp-explorer/helpers/linuxcols.c
++++ b/xp-explorer/helpers/linuxcols.c
+@@ -599,7 +599,8 @@ static IColumnProviderVtbl provider_vtbl =
+ /* "Open in Linux Terminal" */
+ 
+ static WCHAR launcher[MAX_PATH];  /* linux-launch.exe beside this DLL */
+-#define TITLE (japanese() ? L"Linux の端末で開く(&T)" : L"Open in Linux &Terminal")
++#define TITLE (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE ? L"在 Kitty 中打开(&T)" : \
++               japanese() ? L"Linux の端末で開く(&T)" : L"Open in Linux &Terminal")
+ #define VERB "linuxterminal"
+ #define HELP (japanese() ? L"このフォルダで Linux の端末を開きます。" : L"Opens a Linux terminal in this folder.")
+ 
 diff --git a/xp-explorer/scripts/pins.py b/xp-explorer/scripts/pins.py
-index 28d10ff..a58f7bc 100644
+index e550e77..fc76275 100644
 --- a/xp-explorer/scripts/pins.py
 +++ b/xp-explorer/scripts/pins.py
-@@ -160,5 +160,5 @@ def managed(prefix, wine, path):
+@@ -160,7 +160,7 @@ def managed(prefix, wine, path):
      """Whether startmenu.exe recent pinned PATH (its Pins list)."""
      env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all')
      out = subprocess.run([wine, 'reg', 'query', RECENT.replace('HKEY_CURRENT_USER', 'HKCU'), '/v', 'Pins'],
 -                         env=env, capture_output=True, text=True).stdout
 +                         env=env, capture_output=True, text=True, errors='replace').stdout
      return path.lower() in out.lower()
+ 
+ 

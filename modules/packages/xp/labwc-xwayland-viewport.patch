@@ -1,8 +1,8 @@
 diff --git a/include/xwayland.h b/include/xwayland.h
-index 28f2d56..ae03bda 100644
+index a180c0b..647574e 100644
 --- a/include/xwayland.h
 +++ b/include/xwayland.h
-@@ -72,6 +72,7 @@ struct xwayland_view {
+@@ -76,6 +76,7 @@ struct xwayland_view {
  	struct wl_listener set_decorations;
  	struct wl_listener set_override_redirect;
  	struct wl_listener set_strut_partial;

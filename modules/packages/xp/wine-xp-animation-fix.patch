@@ -1,0 +1,735 @@
+diff --git a/dlls/user32/nonclient.c b/dlls/user32/nonclient.c
+index 9b10538..a14e6ff 100644
+--- a/dlls/user32/nonclient.c
++++ b/dlls/user32/nonclient.c
+@@ -68,6 +68,155 @@ BOOL WINAPI DrawCaptionTempA (HWND hwnd, HDC hdc, const RECT *rect, HFONT hFont,
+  *
+  * Handle a WM_SYSCOMMAND message. Called from DefWindowProc().
+  */
++#define W4W_TB_GETBUTTON      (WM_USER + 23)
++#define W4W_TB_BUTTONCOUNT    (WM_USER + 24)
++#define W4W_TB_GETITEMRECT    (WM_USER + 29)
++#define W4W_TB_GETBUTTONTEXTW (WM_USER + 75)
++#define W4W_TBSTATE_HIDDEN    0x08
++
++struct w4w_tbbutton32
++{
++    int iBitmap;
++    int idCommand;
++    BYTE fsState;
++    BYTE fsStyle;
++    BYTE bReserved[2];
++    DWORD dwData;
++    INT iString;
++};
++
++struct w4w_tbbutton64
++{
++    int iBitmap;
++    int idCommand;
++    BYTE fsState;
++    BYTE fsStyle;
++    BYTE bReserved[6];
++    UINT64 dwData;
++    INT64 iString;
++};
++
++/* Locate HWND's actual button rectangle in XP's MSTaskSwWClass ToolbarWindow32. */
++static BOOL taskbar_button_rect( HWND band, HWND hwnd, RECT *out )
++{
++    HWND toolbar = FindWindowExW( band, NULL, L"ToolbarWindow32", NULL );
++    DWORD pid = 0;
++    HANDLE proc;
++    void *remote;
++    BOOL is_32bit = (sizeof(void *) == 4), found = FALSE;
++    int count, i, matched = -1, text_match = -1;
++    WCHAR title[256] = {0};
++    int title_len;
++    RECT band_rc;
++
++    if (!toolbar || !GetWindowRect( band, &band_rc )) return FALSE;
++    count = (int)SendMessageW( toolbar, W4W_TB_BUTTONCOUNT, 0, 0 );
++    if (count <= 0 || count > 256) return FALSE;
++    if (!GetWindowThreadProcessId( toolbar, &pid ) || !pid) return FALSE;
++    if (!(proc = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, pid ))) return FALSE;
++#ifdef _WIN64
++    IsWow64Process( proc, &is_32bit );
++#endif
++    if (!(remote = VirtualAllocEx( proc, NULL, 1024, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE )))
++    {
++        CloseHandle( proc );
++        return FALSE;
++    }
++    title_len = GetWindowTextW( hwnd, title, ARRAY_SIZE(title) );
++    for (i = 0; i < count; i++)
++    {
++        struct w4w_tbbutton32 b32 = {0};
++        struct w4w_tbbutton64 b64 = {0};
++        SIZE_T n = 0;
++        int id_cmd;
++        BYTE state;
++        ULONG_PTR data_ptr;
++
++        if (!SendMessageW( toolbar, W4W_TB_GETBUTTON, i, (LPARAM)remote )) continue;
++        if (is_32bit)
++        {
++            if (!ReadProcessMemory( proc, remote, &b32, sizeof(b32), &n ) || n != sizeof(b32)) continue;
++            id_cmd = b32.idCommand;
++            state = b32.fsState;
++            data_ptr = (ULONG_PTR)b32.dwData;
++        }
++        else
++        {
++            if (!ReadProcessMemory( proc, remote, &b64, sizeof(b64), &n ) || n != sizeof(b64)) continue;
++            id_cmd = b64.idCommand;
++            state = b64.fsState;
++            data_ptr = (ULONG_PTR)b64.dwData;
++        }
++        if (state & W4W_TBSTATE_HIDDEN) continue;
++        if (data_ptr)
++        {
++            DWORD item_hwnd32 = 0;
++            HWND item_hwnd = NULL;
++            if (is_32bit && ReadProcessMemory( proc, (LPCVOID)data_ptr, &item_hwnd32, sizeof(item_hwnd32), &n ) &&
++                n == sizeof(item_hwnd32) && (HWND)(ULONG_PTR)item_hwnd32 == hwnd)
++            {
++                matched = i;
++                break;
++            }
++            if (!is_32bit && ReadProcessMemory( proc, (LPCVOID)data_ptr, &item_hwnd, sizeof(item_hwnd), &n ) &&
++                n == sizeof(item_hwnd) && item_hwnd == hwnd)
++            {
++                matched = i;
++                break;
++            }
++        }
++        if (text_match < 0 && title_len > 0)
++        {
++            WCHAR btn_text[256] = {0};
++            LRESULT len = SendMessageW( toolbar, W4W_TB_GETBUTTONTEXTW, id_cmd, (LPARAM)remote );
++            if (len > 0 && len < ARRAY_SIZE(btn_text) &&
++                ReadProcessMemory( proc, remote, btn_text, (SIZE_T)(len + 1) * sizeof(WCHAR), &n ))
++            {
++                btn_text[ARRAY_SIZE(btn_text) - 1] = 0;
++                if (!wcscmp( btn_text, title )) text_match = i;
++            }
++        }
++    }
++    if (matched < 0) matched = text_match;
++    if (matched >= 0)
++    {
++        RECT rc = {0}, clip;
++        SIZE_T n = 0;
++        if (SendMessageW( toolbar, W4W_TB_GETITEMRECT, matched, (LPARAM)remote ) &&
++            ReadProcessMemory( proc, remote, &rc, sizeof(rc), &n ) && n == sizeof(rc))
++        {
++            MapWindowPoints( toolbar, NULL, (POINT *)&rc, 2 );
++            if (!IsRectEmpty( &rc ) && IntersectRect( &clip, &rc, &band_rc ))
++            {
++                *out = rc;
++                found = TRUE;
++            }
++        }
++    }
++    VirtualFreeEx( proc, remote, 0, MEM_RELEASE );
++    CloseHandle( proc );
++    return found;
++}
++
++/* Shared with proxy.exe, whose native clients use the same XP taskbar. */
++BOOL WINAPI Win4WineTaskbarRect( HWND hwnd, RECT *out )
++{
++    HWND tray, band;
++    RECT task;
++
++    if (!(tray = FindWindowW( L"Shell_TrayWnd", NULL )) ||
++        !(band = FindWindowExW( tray, NULL, L"ReBarWindow32", NULL )) ||
++        !(band = FindWindowExW( band, NULL, L"MSTaskSwWClass", NULL )) || !GetWindowRect( band, &task ))
++        return FALSE;
++    if (!taskbar_button_rect( band, hwnd, &task ))
++    {
++        task.right = min( task.right, task.left + 160 );
++        InflateRect( &task, 0, -2 );
++    }
++    *out = task;
++    return TRUE;
++}
++
+ /* The caption's rectangle in a window rectangle. */
+ static RECT caption_rect( const RECT *window )
+ {
+@@ -78,23 +227,20 @@ static RECT caption_rect( const RECT *window )
+ 
+ /* Where XP's caption animation starts and ends for a minimize, maximize or
+  * restore of HWND, in the XP shell's session: its caption and its place on the
+- * taskbar (the task band; XP's shell is not asked for the button itself). */
++ * taskbar. */
+ static BOOL min_max_animation( HWND hwnd, UINT command, RECT *from, RECT *to )
+ {
+     WINDOWPLACEMENT placement = {.length = sizeof(placement)};
+-    HWND tray, band;
+-    RECT window, task, work;
++    RECT window, task = {0}, work;
+     DWORD style = GetWindowLongW( hwnd, GWL_STYLE );
+ 
++    if (command != SC_MINIMIZE && command != SC_MAXIMIZE && command != SC_RESTORE) return FALSE;
+     if (win4wine_shell() != WIN4WINE_SHELL_XP || (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION ||
+         !(style & WS_VISIBLE) || !GetWindowRect( hwnd, &window ) || !NtUserGetWindowPlacement( hwnd, &placement ))
+         return FALSE;
+-    if (!(tray = FindWindowW( L"Shell_TrayWnd", NULL )) ||
+-        !(band = FindWindowExW( tray, NULL, L"ReBarWindow32", NULL )) ||
+-        !(band = FindWindowExW( band, NULL, L"MSTaskSwWClass", NULL )) || !GetWindowRect( band, &task ))
++    /* A normal maximize or unmaximize only needs the work area. */
++    if ((command == SC_MINIMIZE || (style & WS_MINIMIZE)) && !Win4WineTaskbarRect( hwnd, &task ))
+         return FALSE;
+-    task.right = min( task.right, task.left + 160 );
+-    InflateRect( &task, 0, -2 );
+     SystemParametersInfoW( SPI_GETWORKAREA, 0, &work, 0 );
+     InflateRect( &work, GetSystemMetrics( SM_CXFRAME ), GetSystemMetrics( SM_CYFRAME ) );
+     OffsetRect( &placement.rcNormalPosition, work.left + GetSystemMetrics( SM_CXFRAME ),
+diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c
+index 6d20be7..882654f 100644
+--- a/dlls/user32/uitools.c
++++ b/dlls/user32/uitools.c
+@@ -27,7 +27,6 @@
+ #include "wingdi.h"
+ #include "winuser.h"
+ #include "user_private.h"
+-#include "uxtheme.h"
+ #include "controls.h"
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
+@@ -1595,35 +1594,28 @@ static LRESULT CALLBACK animation_proc( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+     return DefWindowProcW( hwnd, msg, wparam, lparam );
+ }
+ 
+-/* Draws one frame of the caption that flies between two rectangles: the
+- * window's own caption (Luna's when a visual style is active), icon and title. */
+-static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
++/* Draws one frame of the caption that flies between two rectangles. */
++static BOOL draw_animation_frame( HWND window, HWND popup, HDC dc, DWORD *pixels, SIZE size, const RECT *rect,
++                                  const RECT *dirty, BOOL maximized )
+ {
+-    HTHEME (WINAPI *open_theme)( HWND, LPCWSTR );
+-    HRESULT (WINAPI *draw_theme)( HTHEME, HDC, int, int, const RECT *, const RECT * );
+-    HRESULT (WINAPI *close_theme)( HTHEME );
++    const COLORREF background = RGB(1, 2, 3);
++    const DWORD background_pixel = 0x00010203; /* in DIB pixel order */
++    BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
++    BOOL (WINAPI *draw_caption)( HWND, HDC, RECT *, BOOL );
+     HMODULE uxtheme = GetModuleHandleW( L"uxtheme.dll" );
+-    HTHEME theme = NULL;
+     RECT client = {0, 0, rect->right - rect->left, rect->bottom - rect->top};
++    RECT update = dirty ? *dirty : (RECT){0, 0, size.cx, size.cy};
+     NONCLIENTMETRICSW metrics = {.cbSize = sizeof(metrics)};
+     WCHAR title[256];
+     HFONT font = NULL, old_font;
+     HICON icon;
+-    HDC dc;
+ 
+-    NtUserSetWindowPos( popup, HWND_TOPMOST, rect->left, rect->top, client.right, client.bottom,
+-                  SWP_NOACTIVATE | SWP_SHOWWINDOW );
+-    if (!(dc = NtUserGetDCEx( popup, 0, DCX_WINDOW | DCX_CACHE ))) return;
+-    if (uxtheme && (open_theme = (void *)GetProcAddress( uxtheme, "OpenThemeData" )) &&
+-        (draw_theme = (void *)GetProcAddress( uxtheme, "DrawThemeBackground" )) &&
+-        (close_theme = (void *)GetProcAddress( uxtheme, "CloseThemeData" )))
+-        theme = open_theme( window, L"WINDOW" );
+-    if (theme)
+-    {
+-        draw_theme( theme, dc, 1 /* WP_CAPTION */, 1 /* CS_ACTIVE */, &client, NULL );
+-        close_theme( theme );
+-    }
+-    else
++    /* The unused area and the rounded corners of Luna's caption are transparent. */
++    SetDCBrushColor( dc, background );
++    FillRect( dc, &update, GetStockObject( DC_BRUSH ));
++    SetViewportOrgEx( dc, rect->left, rect->top, NULL );
++    if (!uxtheme || !(draw_caption = (void *)GetProcAddress( uxtheme, "Win4WineDrawAnimatedCaption" )) ||
++        !draw_caption( window, dc, &client, maximized ))
+     {
+         TRIVERTEX vertices[2] = {{0, 0}, {client.right, client.bottom}};
+         GRADIENT_RECT gradient = {0, 1};
+@@ -1631,18 +1623,21 @@ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
+         vertices[0].Red = GetRValue( left ) << 8; vertices[0].Green = GetGValue( left ) << 8;
+         vertices[0].Blue = GetBValue( left ) << 8; vertices[1].Red = GetRValue( right ) << 8;
+         vertices[1].Green = GetGValue( right ) << 8; vertices[1].Blue = GetBValue( right ) << 8;
+-        GdiGradientFill( dc, vertices, 2, &gradient, 1, GRADIENT_FILL_RECT_H );
++        if (!GdiGradientFill( dc, vertices, 2, &gradient, 1, GRADIENT_FILL_RECT_H ))
++            FillRect( dc, &client, GetSysColorBrush( COLOR_ACTIVECAPTION ));
+     }
+     client.left += 4;
+     if ((icon = (HICON)SendMessageW( window, WM_GETICON, ICON_SMALL2, 0 )) ||
+         (icon = (HICON)GetClassLongPtrW( window, GCLP_HICONSM )))
+     {
+-        int size = GetSystemMetrics( SM_CXSMICON );
+-        if (client.bottom >= size)
+-            NtUserDrawIconEx( dc, client.left, (client.bottom - size) / 2, icon, size, size, 0, NULL, DI_NORMAL );
+-        client.left += size + 4;
++        int width = GetSystemMetrics( SM_CXSMICON ), height = GetSystemMetrics( SM_CYSMICON );
++        if (client.bottom >= height && client.right - client.left >= width)
++        {
++            NtUserDrawIconEx( dc, client.left, (client.bottom - height) / 2, icon, width, height, 0, NULL, DI_NORMAL );
++            client.left += width + 4;
++        }
+     }
+-    if (GetWindowTextW( window, title, ARRAY_SIZE(title) ) &&
++    if (client.left < client.right && GetWindowTextW( window, title, ARRAY_SIZE(title) ) &&
+         SystemParametersInfoW( SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0 ) &&
+         (font = CreateFontIndirectW( &metrics.lfCaptionFont )))
+     {
+@@ -1653,47 +1648,95 @@ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
+         SelectObject( dc, old_font );
+         DeleteObject( font );
+     }
+-    NtUserReleaseDC( popup, dc );
++    /* GDI draws RGB pixels and may leave their alpha at zero. Make the
++     * painted pixels opaque and clear the untouched background pixels. */
++    SetViewportOrgEx( dc, 0, 0, NULL );
+     GdiFlush();
++    for (int y = update.top; y < update.bottom; ++y)
++    {
++        DWORD *row = pixels + (SIZE_T)y * size.cx;
++        for (int x = update.left; x < update.right; ++x)
++        {
++            DWORD rgb = row[x] & 0x00ffffff;
++            row[x] = rgb == background_pixel ? 0 : rgb | 0xff000000;
++        }
++    }
++    return NtUserUpdateLayeredWindow( popup, NULL, NULL, NULL, dc, NULL, 0, &blend, ULW_ALPHA, dirty );
+ }
+ 
+ BOOL WINAPI DrawAnimatedRects( HWND hwnd, INT idAni, const RECT* lprcFrom, const RECT* lprcTo )
+ {
+     static const WCHAR class_name[] = L"Win4WineCaptionAnimation";
+     static const int duration = 200, frames = 12;
+-    /* The caption colour behind the first frame, rather than black. */
+-    WNDCLASSW wc = {.lpfnWndProc = animation_proc, .lpszClassName = class_name,
+-                    .hbrBackground = (HBRUSH)(COLOR_ACTIVECAPTION + 1)};
++    WNDCLASSW wc = {.lpfnWndProc = animation_proc, .lpszClassName = class_name};
+     ANIMATIONINFO info = {.cbSize = sizeof(info)};
++    WINDOWPLACEMENT placement = {.length = sizeof(placement)};
++    BITMAPINFO bitmap_info = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biPlanes = 1, .biBitCount = 32}};
++    HBITMAP bitmap, old_bitmap;
++    DWORD *pixels;
++    RECT surface, previous;
++    SIZE size;
++    HDC dc;
+     DWORD start;
+     HWND popup;
++    BOOL maximized;
+ 
+-    TRACE("(%p,%d,%p,%p)\n",hwnd,idAni,lprcFrom,lprcTo);
++    TRACE("(%p,%d,%s,%s)\n", hwnd, idAni, wine_dbgstr_rect(lprcFrom), wine_dbgstr_rect(lprcTo) );
+     /* The caption animation of XP's minimize, maximize and restore, for the
+      * XP shell's session; Wine has none otherwise. */
+     if (win4wine_shell() != WIN4WINE_SHELL_XP || idAni != IDANI_CAPTION || !lprcFrom || !lprcTo) return TRUE;
+     if (!SystemParametersInfoW( SPI_GETANIMATION, sizeof(info), &info, 0 ) || !info.iMinAnimate) return TRUE;
++    if (IsRectEmpty( lprcFrom ) || IsRectEmpty( lprcTo )) return TRUE;
++    maximized = IsZoomed( hwnd ) || GetPropW( hwnd, L"Win4WineMaximized" ) ||
++                (IsIconic( hwnd ) && NtUserGetWindowPlacement( hwnd, &placement ) &&
++                 (placement.flags & WPF_RESTORETOMAXIMIZED));
++
++    /* Keep the popup fixed so the compositor receives just the painted
++     * pixels for each frame, without a separate window move or resize. */
++    UnionRect( &surface, lprcFrom, lprcTo );
++    size.cx = surface.right - surface.left;
++    size.cy = surface.bottom - surface.top;
++    bitmap_info.bmiHeader.biWidth = size.cx;
++    bitmap_info.bmiHeader.biHeight = -size.cy;
++    if (!(dc = CreateCompatibleDC( NULL ))) return TRUE;
++    if (!(bitmap = CreateDIBSection( dc, &bitmap_info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0 )))
++    {
++        DeleteDC( dc );
++        return TRUE;
++    }
++    old_bitmap = SelectObject( dc, bitmap );
++
+     /* In the program's module: user32's own is reserved for system classes. */
+     wc.hInstance = GetModuleHandleW( NULL );
+     RegisterClassW( &wc );
+-    if (!(popup = CreateWindowExW( WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+-                                   class_name, L"", WS_POPUP, lprcFrom->left, lprcFrom->top, 1, 1,
++    if (!(popup = CreateWindowExW( WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
++                                   WS_EX_TRANSPARENT | WS_EX_LAYERED,
++                                   class_name, L"", WS_POPUP, surface.left, surface.top, size.cx, size.cy,
+                                    NULL, NULL, wc.hInstance, NULL )))
+-        return TRUE;
++        goto done;
++    SetPropW( popup, class_name, (HANDLE)1 );
+     start = GetTickCount();
+     for (int i = 0; i <= frames; i++)
+     {
+-        RECT rect;
++        RECT rect, dirty;
+         int wait;
+         rect.left = lprcFrom->left + MulDiv( lprcTo->left - lprcFrom->left, i, frames );
+         rect.top = lprcFrom->top + MulDiv( lprcTo->top - lprcFrom->top, i, frames );
+         rect.right = lprcFrom->right + MulDiv( lprcTo->right - lprcFrom->right, i, frames );
+         rect.bottom = lprcFrom->bottom + MulDiv( lprcTo->bottom - lprcFrom->bottom, i, frames );
+-        draw_animation_frame( hwnd, popup, &rect );
++        OffsetRect( &rect, -surface.left, -surface.top );
++        if (i) UnionRect( &dirty, &previous, &rect );
++        if (!draw_animation_frame( hwnd, popup, dc, pixels, size, &rect, i ? &dirty : NULL, maximized )) break;
++        previous = rect;
++        if (!i) NtUserShowWindow( popup, SW_SHOWNOACTIVATE );
+         wait = (int)(start + MulDiv( duration, i + 1, frames + 1 ) - GetTickCount());
+         if (wait > 0) Sleep( wait );
+     }
+     NtUserDestroyWindow( popup );
++done:
++    SelectObject( dc, old_bitmap );
++    DeleteObject( bitmap );
++    DeleteDC( dc );
+     return TRUE;
+ }
+ 
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 9e5504c..ccf2b5a 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -1135,7 +1135,7 @@
+ @ stub ShowStartGlass
+ # @ stub ShowSystemCursor
+ @ stdcall ShowWindow(long long) NtUserShowWindow
+-@ stdcall ShowWindowAsync(long long) NtUserShowWindowAsync
++@ stdcall ShowWindowAsync(long long)
+ @ stdcall ShutdownBlockReasonCreate(long wstr)
+ @ stdcall ShutdownBlockReasonDestroy(long)
+ # @ stub ShutdownBlockReasonQuery
+@@ -1231,3 +1231,5 @@
+ @ varargs wsprintfW(wstr wstr)
+ @ stdcall wvsprintfA(ptr str ptr)
+ @ stdcall wvsprintfW(ptr wstr ptr)
++
++@ stdcall Win4WineTaskbarRect(ptr ptr)
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+index bd04574..22aea96 100644
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -689,6 +689,25 @@ UINT WINAPI GetDpiForWindow( HWND hwnd )
+ }
+ 
+ 
++static BOOL xp_post_restore( HWND hwnd )
++{
++    DWORD style;
++    if (win4wine_shell() != WIN4WINE_SHELL_XP) return FALSE;
++    style = GetWindowLongW( hwnd, GWL_STYLE );
++    if ((style & (WS_CHILD | WS_CAPTION | WS_VISIBLE | WS_MINIMIZE)) != (WS_CAPTION | WS_VISIBLE | WS_MINIMIZE))
++        return FALSE;
++    return PostMessageW( hwnd, WM_SYSCOMMAND, SC_RESTORE, 0 );
++}
++
++/***********************************************************************
++ *           ShowWindowAsync (USER32.@)
++ */
++BOOL WINAPI ShowWindowAsync( HWND hwnd, INT cmd )
++{
++    if (cmd == SW_RESTORE && xp_post_restore( hwnd )) return TRUE;
++    return NtUserShowWindowAsync( hwnd, cmd );
++}
++
+ /***********************************************************************
+  *           SwitchToThisWindow (USER32.@)
+  */
+@@ -700,7 +719,10 @@ void WINAPI SwitchToThisWindow( HWND hwnd, BOOL alt_tab )
+ 
+     if (!win4wine_external_shell() || !thread || thread == GetCurrentThreadId())
+     {
+-        if (IsIconic( hwnd )) NtUserShowWindow( hwnd, SW_RESTORE );
++        if (IsIconic( hwnd ))
++        {
++            if (!xp_post_restore( hwnd )) NtUserShowWindow( hwnd, SW_RESTORE );
++        }
+         else BringWindowToTop( hwnd );
+         if (win4wine_external_shell())
+         {
+@@ -716,7 +738,10 @@ void WINAPI SwitchToThisWindow( HWND hwnd, BOOL alt_tab )
+      * proxy raise the window of a thread that does not answer soon. */
+     if (!SendMessageTimeoutW( hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 200, &result ))
+         helper = FindWindowW( L"Win4WineHungWindows", NULL );
+-    if (IsIconic( hwnd )) NtUserShowWindowAsync( hwnd, SW_RESTORE );
++    if (IsIconic( hwnd ))
++    {
++        if (helper || !xp_post_restore( hwnd )) NtUserShowWindowAsync( hwnd, SW_RESTORE );
++    }
+     else NtUserSetWindowPos( hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS );
+     /* Also makes it the foreground window; an external shell's taskbar
+      * (ReactOS's) switches tasks with this alone. Switching with Alt+Tab is the
+diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
+index 4084b80..8dc73d2 100644
+--- a/dlls/uxtheme/uxtheme.spec
++++ b/dlls/uxtheme/uxtheme.spec
+@@ -126,6 +126,7 @@
+ @ stdcall SetWindowThemeAttribute(ptr long ptr long)
+ 
+ @ stdcall Win4WineDrawNonClient(ptr ptr)
++@ stdcall Win4WineDrawAnimatedCaption(ptr ptr ptr long)
+ @ stdcall Win4WineCaptionBand(ptr ptr)
+ @ stdcall Win4WineNcHitTest(ptr long long)
+ @ stdcall Win4WineMenuTheme(long ptr ptr long long ptr ptr)
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index 7d9539c..c85f7ef 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -31,6 +31,7 @@
+ 
+ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT buttons[3]);
+ BOOL WINAPI Win4WineDrawNonClient(HWND hwnd, HDC target);
++BOOL WINAPI Win4WineDrawAnimatedCaption(HWND hwnd, HDC dc, RECT *text, BOOL maximized);
+ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint);
+ 
+ struct caption_region
+@@ -232,12 +233,12 @@ static BOOL caption_active(HWND hwnd)
+     return DefWindowProcW(hwnd, WM_ISACTIVEICON, 0, 0) != 0;
+ }
+ 
+-static int caption_button_state(HWND hwnd, HTHEME theme, int part, int state)
++static int caption_button_state(BOOL active, HTHEME theme, int part, int state)
+ {
+     int count;
+     /* Luna supplies an inactive group after its four standard button images.
+      * Leave themes with only the documented normal/hot/pressed/disabled group alone. */
+-    if (!caption_active(hwnd) &&
++    if (!active &&
+         SUCCEEDED(GetThemeInt(theme, part, state, TMT_IMAGECOUNT, &count)) && count >= 8)
+         state += 4;
+     return state;
+@@ -319,7 +320,7 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
+         GetCursorPos(&cursor);
+         hit = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(cursor.x, cursor.y));
+         state = grayed ? CBS_DISABLED : down ? CBS_PUSHED : hit == expected ? CBS_HOT : CBS_NORMAL;
+-        state = caption_button_state(hwnd, theme, part, state);
++        state = caption_button_state(caption_active(hwnd), theme, part, state);
+         DrawThemeBackground(theme, hdc, part, state, &buttons[index], NULL);
+         break;
+     }
+@@ -347,9 +348,8 @@ static int frame_width(DWORD style, BOOL vertical)
+ 
+ /* Caption button assets are independent of the classic SM_CXSIZE values.
+  * Share their true geometry between painting and hit testing. */
+-static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT buttons[3])
++static void caption_geometry(HWND hwnd, HTHEME theme, int right, RECT *caption, RECT buttons[3])
+ {
+-    RECT window;
+     SIZE image;
+     UINT dpi = GetDpiForWindow(hwnd);
+     DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
+@@ -358,11 +358,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+     int gap = 2, padding = 2;
+     int width = GetSystemMetrics(SM_CXSIZE), height = GetSystemMetrics(SM_CYSIZE) - 2;
+     int i;
+-    GetWindowRect(hwnd, &window);
+-    OffsetRect(&window, -window.left, -window.top);
+-    *caption = window;
+-    caption->bottom = frame_width(style, TRUE)
+-        + GetSystemMetrics(SM_CYCAPTION) - 1;
++    SetRect(caption, 0, 0, right, frame_width(style, TRUE) + GetSystemMetrics(SM_CYCAPTION) - 1);
+     if (SUCCEEDED(GetThemePartSize(theme, NULL, WP_CAPTION, CS_ACTIVE, NULL, TS_TRUE, &image)))
+         caption->bottom = min(caption->bottom, MulDiv(image.cy, dpi, 96));
+     /* The buttons are square, 4px less than SM_CYSIZE: the assets' 21x21 at
+@@ -375,7 +371,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+         width = height = GetSystemMetrics(SM_CYSIZE) - 4;
+         if (MSSTYLES_ActiveThemeFormat4()) width = GetSystemMetrics(SM_CXSIZE) - 4;
+     }
+-    buttons[0].right = window.right - border_x - 2;
++    buttons[0].right = right - border_x - 2;
+     buttons[0].left = buttons[0].right - width;
+     buttons[0].bottom = caption->bottom - padding;
+     buttons[0].top = buttons[0].bottom - height;
+@@ -386,6 +382,76 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+     }
+ }
+ 
++static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT buttons[3])
++{
++    RECT window;
++    GetWindowRect(hwnd, &window);
++    caption_geometry(hwnd, theme, window.right - window.left, caption, buttons);
++}
++
++static void draw_caption_button(HTHEME theme, HDC dc, int part, const RECT *rect, BOOL active, BOOL enabled, BOOL hot)
++{
++    int state = !enabled ? CBS_DISABLED : !hot ? CBS_NORMAL : GetKeyState(VK_LBUTTON) < 0 ? CBS_PUSHED : CBS_HOT;
++    DrawThemeBackground(theme, dc, part, caption_button_state(active, theme, part, state), rect, NULL);
++}
++
++static void draw_caption_buttons(HWND hwnd, HTHEME theme, HDC dc, const RECT buttons[3], BOOL active,
++                                 BOOL maximized, int hit, RECT *text)
++{
++    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
++    UINT close_state;
++
++    if (!(style & WS_SYSMENU)) return;
++    close_state = GetMenuState(GetSystemMenu(hwnd, FALSE), SC_CLOSE, MF_BYCOMMAND);
++    draw_caption_button(theme, dc, WP_CLOSEBUTTON, &buttons[0], active,
++                        close_state != (UINT)-1 && !(close_state & (MF_DISABLED | MF_GRAYED)), hit == HTCLOSE);
++    text->right = buttons[0].left - 2;
++    if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
++    {
++        draw_caption_button(theme, dc, maximized ? WP_RESTOREBUTTON : WP_MAXBUTTON, &buttons[1], active,
++                            style & WS_MAXIMIZEBOX, hit == HTMAXBUTTON);
++        draw_caption_button(theme, dc, WP_MINBUTTON, &buttons[2], active,
++                            style & WS_MINIMIZEBOX, hit == HTMINBUTTON);
++        text->right = buttons[2].left - 2;
++    }
++    else if (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_CONTEXTHELP)
++    {
++        draw_caption_button(theme, dc, WP_HELPBUTTON, &buttons[1], active, TRUE, hit == HTHELP);
++        text->right = buttons[1].left - 2;
++    }
++}
++
++/* Use the moving caption's width even when HWND still has its minimized
++ * rectangle. Shorter frames near the taskbar shrink the buttons to fit. */
++BOOL WINAPI Win4WineDrawAnimatedCaption(HWND hwnd, HDC dc, RECT *text, BOOL maximized)
++{
++    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
++    HTHEME theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
++    RECT caption, buttons[3];
++    HRESULT result;
++    int height = frame_width(style, TRUE) + GetSystemMetrics(SM_CYCAPTION);
++
++    if (!theme) return FALSE;
++    result = DrawThemeBackground(theme, dc, maximized ? WP_MAXCAPTION : WP_CAPTION, CS_ACTIVE, text, NULL);
++    if (SUCCEEDED(result))
++    {
++        caption_geometry(hwnd, theme, text->right, &caption, buttons);
++        if (text->bottom < height)
++        {
++            for (int i = 0; i < 3; ++i)
++            {
++                buttons[i].left = text->right - MulDiv(text->right - buttons[i].left, text->bottom, height);
++                buttons[i].right = text->right - MulDiv(text->right - buttons[i].right, text->bottom, height);
++                buttons[i].top = MulDiv(buttons[i].top, text->bottom, height);
++                buttons[i].bottom = MulDiv(buttons[i].bottom, text->bottom, height);
++            }
++        }
++        draw_caption_buttons(hwnd, theme, dc, buttons, TRUE, maximized, HTNOWHERE, text);
++    }
++    CloseThemeData(theme);
++    return SUCCEEDED(result);
++}
++
+ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original)
+ {
+     DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
+@@ -590,41 +656,11 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     if (style & WS_SYSMENU)
+     {
+         POINT cursor;
+-        int hit = HTNOWHERE, button_state;
+-        HMENU menu = GetSystemMenu(hwnd, FALSE);
+-        UINT close_state = GetMenuState(menu, SC_CLOSE, MF_BYCOMMAND);
++        int hit = HTNOWHERE;
+         GetCursorPos(&cursor);
+         if (cursor.x >= 0 && cursor.y >= 0)
+             hit = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(cursor.x, cursor.y));
+-        part = buttons[0];
+-        button_state = (close_state == (UINT)-1 || (close_state & (MF_DISABLED | MF_GRAYED)))
+-            ? CBS_DISABLED : hit == HTCLOSE ? (GetKeyState(VK_LBUTTON) < 0 ? CBS_PUSHED : CBS_HOT) : CBS_NORMAL;
+-        button_state = caption_button_state(hwnd, theme, WP_CLOSEBUTTON, button_state);
+-        DrawThemeBackground(theme, dc, WP_CLOSEBUTTON, button_state, &part, NULL);
+-        text.right = part.left - 2;
+-        if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
+-        {
+-            part = buttons[1];
+-            button_state = !(style & WS_MAXIMIZEBOX) ? MAXBS_DISABLED
+-                : hit == HTMAXBUTTON ? (GetKeyState(VK_LBUTTON) < 0 ? MAXBS_PUSHED : MAXBS_HOT) : MAXBS_NORMAL;
+-            button_state = caption_button_state(hwnd, theme, maximized ? WP_RESTOREBUTTON : WP_MAXBUTTON, button_state);
+-            DrawThemeBackground(theme, dc, maximized ? WP_RESTOREBUTTON : WP_MAXBUTTON, button_state, &part, NULL);
+-            part = buttons[2];
+-            button_state = !(style & WS_MINIMIZEBOX) ? MINBS_DISABLED
+-                : hit == HTMINBUTTON ? (GetKeyState(VK_LBUTTON) < 0 ? MINBS_PUSHED : MINBS_HOT) : MINBS_NORMAL;
+-            button_state = caption_button_state(hwnd, theme, WP_MINBUTTON, button_state);
+-            DrawThemeBackground(theme, dc, WP_MINBUTTON, button_state, &part, NULL);
+-            text.right = part.left - 2;
+-        }
+-        else if (exstyle & WS_EX_CONTEXTHELP)
+-        {
+-            /* XP puts the help button in the maximize button's place. */
+-            part = buttons[1];
+-            button_state = hit == HTHELP ? (GetKeyState(VK_LBUTTON) < 0 ? HBS_PUSHED : HBS_HOT) : HBS_NORMAL;
+-            button_state = caption_button_state(hwnd, theme, WP_HELPBUTTON, button_state);
+-            DrawThemeBackground(theme, dc, WP_HELPBUTTON, button_state, &part, NULL);
+-            text.right = part.left - 2;
+-        }
++        draw_caption_buttons(hwnd, theme, dc, buttons, active, maximized, hit, &text);
+     }
+     /* The caption font of SPI_GETNONCLIENTMETRICS, which applying the theme
+      * set: above 96 DPI the theme's point size converted again would be a
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index 63fcbdc..ccaf526 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1641,6 +1641,7 @@ struct x11drv_window_surface
+     GC                    gc;
+     struct x11drv_image  *image;
+     BOOL                  byteswap;
++    BOOL                  composited_animation;
+ };
+ 
+ static struct x11drv_window_surface *get_x11_surface( struct window_surface *surface )
+@@ -1881,7 +1882,7 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+                 ptr[x] |= alpha_bits;
+     }
+ 
+-    if (shape_changed)
++    if (shape_changed && !surface->composited_animation)
+     {
+ #ifdef HAVE_LIBXSHAPE
+         if (!shape_bits)
+@@ -1900,7 +1901,10 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+ #endif /* HAVE_LIBXSHAPE */
+     }
+ 
+-    if (!put_shm_image( ximage, &surface->image->shminfo, surface->window, surface->gc, rect, dirty ))
++    /* A new caption frame can overwrite the shared image while X is still
++     * reading it. Copy these frames into the X request instead. */
++    if (surface->composited_animation ||
++        !put_shm_image( ximage, &surface->image->shminfo, surface->window, surface->gc, rect, dirty ))
+         XPutImage( gdi_display, surface->window, surface->gc, ximage, dirty->left,
+                    dirty->top, rect->left + dirty->left, rect->top + dirty->top,
+                    dirty->right - dirty->left, dirty->bottom - dirty->top );
+@@ -1929,6 +1933,20 @@ static const struct window_surface_funcs x11drv_surface_funcs =
+     x11drv_surface_destroy
+ };
+ 
++/* Opacity in the ARGB pixels already describes the moving caption. Its X
++ * bounding shape would otherwise reach the compositor in a separate request. */
++static BOOL is_composited_animation( HWND hwnd )
++{
++    char name[32];
++    Atom selection;
++
++    if (!NtUserGetProp( hwnd, u"Win4WineCaptionAnimation" )) return FALSE;
++    if (is_rootless_screen( root_window )) return TRUE;
++    snprintf( name, sizeof(name), "_NET_WM_CM_S%d", DefaultScreen( gdi_display ));
++    selection = XInternAtom( gdi_display, name, True );
++    return selection && XGetSelectionOwner( gdi_display, selection );
++}
++
+ /***********************************************************************
+  *           create_surface
+  */
+@@ -2026,6 +2044,7 @@ static struct window_surface *create_surface( HWND hwnd, Window window, const XV
+         surface = get_x11_surface( window_surface );
+         surface->image = image;
+         surface->byteswap = byteswap;
++        surface->composited_animation = use_alpha && is_composited_animation( hwnd );
+         surface->window = window;
+         surface->gc = XCreateGC( gdi_display, window, 0, NULL );
+         XSetSubwindowMode( gdi_display, surface->gc, IncludeInferiors );
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 99bc2d1..66efd1b 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2213,6 +2213,8 @@ void window_wm_state_notify( struct x11drv_win_data *data, unsigned long serial,
+     expected = *expect_serial ? wine_dbg_sprintf( ", expected %#x/%lu", *pending, *expect_serial ) : "";
+     /* ignore Metacity/Mutter transient NormalState during WithdrawnState <-> IconicState transitions */
+     if (value == NormalState && *current + *pending == IconicState) reason = "transient ";
++    /* ignore wlroots/XWayland transient IconicState during WithdrawnState -> NormalState remap */
++    if (value == IconicState && *current == WithdrawnState && *pending == NormalState) reason = "transient ";
+ 
+     if (!handle_state_change( serial, expect_serial, sizeof(value), &value, desired, pending,
+                               current, expected, prefix, received, reason ))
