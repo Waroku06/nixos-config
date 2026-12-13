@@ -37,6 +37,7 @@
   rofi,
   util-linux,
   xvfb-run,
+  xwayland,
   xterm,
   setxkbmap,
   xinput,
@@ -64,6 +65,10 @@ let
     rev = "c7bae378ea886ce664321663095ac3b873abec70";
     hash = "sha256-QqvUdd3m/qSqjW0iFhG6twl4NNi6OJFFSPX294NonfQ=";
   };
+  patches = [
+    ./zh-cn.patch
+    ./nixos-desktop.patch
+  ];
   wine = callPackage ./_wine.nix { inherit win4wineSrc; };
   labwc = callPackage ./_labwc.nix { inherit win4wineSrc; };
   # 两套 MinGW 的 setup hook 会混用库路径，分别指定对应架构的线程库。
@@ -101,6 +106,7 @@ let
     cursorTheme[$i]=win4wine-xp
   '';
   python = python3.withPackages (ps: [ ps.pygobject3 ]);
+  testPython = python3.withPackages (ps: [ ps.python-xlib ]);
   runtimePath = lib.makeBinPath [
     python
     brightnessctl
@@ -135,12 +141,8 @@ let
 in
 stdenv.mkDerivation {
   pname = "win4wine";
-  inherit version;
+  inherit version patches;
   src = win4wineSrc;
-  patches = [
-    ./zh-cn.patch
-    ./nixos-desktop.patch
-  ];
 
   nativeBuildInputs = [
     gobject-introspection
@@ -165,6 +167,26 @@ stdenv.mkDerivation {
   dontStrip = true;
   passthru = {
     inherit wine labwc;
+    tests.xwayland-shape = stdenv.mkDerivation {
+      name = "win4wine-xwayland-shape";
+      src = win4wineSrc;
+      inherit patches;
+      nativeBuildInputs = [
+        wlr-randr
+        xwayland
+        xvfb-run
+        testPython
+      ];
+      dontConfigure = true;
+      dontBuild = true;
+      installPhase = ''
+        export HOME="$TMPDIR" LABWC=${labwc}/bin/labwc W4W_TEST_SHAPE_REMAP=1
+        # 让释放后的 surface 更容易暴露出来，仅在测试中改变分配器行为。
+        export MALLOC_PERTURB_=91 GLIBC_TUNABLES=glibc.malloc.tcache_count=0
+        xvfb-run -a -s '-screen 0 1600x1000x24' python3 tests/wayland_compositor.py
+        touch "$out"
+      '';
+    };
     desktopTools = [
       cliphist
       wlr-randr
@@ -207,9 +229,7 @@ stdenv.mkDerivation {
     python3 tests/linux_apps.py
     python3 tests/greeter_session.py
     substituteInPlace tests/dpi_settings.py --replace-fail libxcb.so.1 ${lib.getLib libxcb}/lib/libxcb.so.1
-    ${xvfb-run}/bin/xvfb-run -a ${
-      python3.withPackages (ps: [ ps.python-xlib ])
-    }/bin/python3 tests/dpi_settings.py
+    ${xvfb-run}/bin/xvfb-run -a ${testPython}/bin/python3 tests/dpi_settings.py
     # 模拟从只读的上一个 Nix store 版本升级。
     PYTHONPATH=prefix python3 - <<'PY'
     from pathlib import Path

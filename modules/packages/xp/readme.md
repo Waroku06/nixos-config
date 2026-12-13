@@ -65,13 +65,15 @@ Win4Wine 在打过补丁的 Wine 中运行 Windows XP 的 `explorer.exe`，用�
 
 ### labwc 0.8.3
 
+在仓库根目录运行 `nix build .#win4wine.tests.xwayland-shape --no-link`，可在 Xvfb 中独立测试 labwc。测试会隐藏模拟的 Wine 窗口，改变它的形状，再显示同一个窗口，并在 1.5 倍缩放下检查可见区域和透明区域。无需启动 XP-Shell 或访问 Wine 前缀。
+
 | 补丁 | 修改内容 |
 | --- | --- |
 | [labwc-explicit-sync.patch](labwc-explicit-sync.patch) | 在渲染器和 DRM 设备支持时公布 `wp_linux_drm_syncobj_manager_v1`，让 Wayland 客户端协商显式同步。 |
 | [labwc-xp-dialog-focus.patch](labwc-xp-dialog-focus.patch) | 将焦点留给 XP 对话框，避免其变暗的背景窗口先映射时抢走焦点。 |
 | [labwc-xp-dialog-background.patch](labwc-xp-dialog-background.patch) | 在关机和注销对话框弹出时，由合成器捕获各输出，包含任务栏、Xwayland 和原生 Wayland 窗口。参考 X11 的褪色节奏，确认框弹出约 1.4 秒后，背景在约 4 秒内逐渐变成灰度。确认框保持彩色，关闭后恢复实时桌面。 |
 | [labwc-fullscreen.patch](labwc-fullscreen.patch) | 区分 XP 桌面与全屏应用，只在活动的全屏应用完全覆盖任务栏时隐藏任务栏。全屏应用隐藏 XP 窗框，普通窗口的 XP 窗框保留客户区的透明度。DRM 输出由 page flip 调度，去掉额外的帧间隔等待。 |
-| [labwc-xwayland-viewport.patch](labwc-xwayland-viewport.patch) | 按 Xwayland 模拟的 RandR 模式配置全屏窗口，按 viewport 的目标尺寸渲染和缩放窗口形状，让请求低分辨率的程序铺满输出。 |
+| [labwc-xwayland-viewport.patch](labwc-xwayland-viewport.patch) | 按 Xwayland 模拟的 RandR 模式配置全屏窗口，按 viewport 的目标尺寸渲染和缩放窗口形状，让请求低分辨率的程序铺满输出。处理延迟到达的 X Shape 回复时，只更新当前 Wayland 表面对应的有效场景节点，避免资源管理器隐藏或重用窗口后访问已释放的表面导致合成器崩溃。 |
 
 ### wlroots 0.18.2
 

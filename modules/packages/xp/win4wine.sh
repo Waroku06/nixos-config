@@ -185,8 +185,9 @@ session_environment() {
     unset WIN4WINE_IPC WIN4WINE_LIGHTDM_SESSION WIN4WINE_WAYLAND_CONFIG SESSION_MANAGER WAYLAND_DISPLAY WAYLAND_SOCKET
     export XDG_CURRENT_DESKTOP=XP-Shell XDG_SESSION_DESKTOP=xp-shell XDG_SESSION_TYPE=$1
     # Chromium 会把 all_proxy 指定的 SOCKS 端口当作 HTTP 代理。
+    # Dolphin 通过 systemd 用户服务启动浏览器，必须显式传空值才能覆盖服务管理器里的代理。
     if [[ ${all_proxy:-${ALL_PROXY:-}} == socks5://* && -n ${http_proxy:-} && -n ${https_proxy:-} ]]; then
-        unset all_proxy ALL_PROXY
+        export all_proxy= ALL_PROXY=
     fi
     export XCURSOR_THEME=win4wine-xp
     export XCURSOR_PATH="$data_home/icons:${XCURSOR_PATH:-$HOME/.icons:/run/current-system/sw/share/icons}"

@@ -1,3 +1,15 @@
+diff --git a/include/xwayland-scale.h b/include/xwayland-scale.h
+index b05c43d..91dd72a 100644
+--- a/include/xwayland-scale.h
++++ b/include/xwayland-scale.h
+@@ -36,7 +36,6 @@ struct xwayland_slice {
+ };
+ 
+ struct xwayland_slices {
+-	struct wlr_surface *surface;
+ 	struct xwayland_slice slice[XWAYLAND_MAX_SLICES];
+ 	int count;
+ 	struct wlr_box cutout;
 diff --git a/include/xwayland.h b/include/xwayland.h
 index a180c0b..647574e 100644
 --- a/include/xwayland.h
@@ -11,7 +23,7 @@ index a180c0b..647574e 100644
  	struct wl_listener map_request;
  
 diff --git a/src/xwayland-scale.c b/src/xwayland-scale.c
-index f6c1c2d..d02b66d 100644
+index f6c1c2d..685635b 100644
 --- a/src/xwayland-scale.c
 +++ b/src/xwayland-scale.c
 @@ -15,6 +15,7 @@
@@ -22,26 +34,68 @@ index f6c1c2d..d02b66d 100644
  #include "xwayland-scale.h"
  #include "xdg-output-unstable-v1-protocol.h"
  
-@@ -347,11 +348,27 @@ apply_shape(struct xwayland_slices *slices, uint32_t window)
+@@ -301,7 +302,6 @@ xwayland_slices_clear(struct xwayland_slices *slices)
+ 		}
+ 	}
+ 	slices->count = 0;
+-	slices->surface = NULL;
+ }
+ 
+ static struct server *the_server;
+@@ -326,20 +326,26 @@ shape_of(uint32_t window)
+ 	return NULL;
+ }
+ 
+-/* Show the slices of X window WINDOW only in its shape (its slices' surface may be gone) */
++/* X Shape replies can arrive after unmap, even after the X window has
++ * acquired a different wl_surface. Only use the current association and
++ * the live scene nodes that belong to it. */
+ static void
+-apply_shape(struct xwayland_slices *slices, uint32_t window)
++apply_shape(struct xwayland_slices *slices, struct wlr_xwayland_surface *xsurface)
+ {
+-	struct shape *shape = window ? shape_of(window) : NULL;
++	if (!xsurface || !xsurface->surface || !slices->count) {
++		return;
++	}
++	struct wlr_surface *surface = xsurface->surface;
++	struct shape *shape = shape_of(xsurface->window_id);
+ 	const pixman_region32_t *region = shape ? &shape->region : NULL;
+ 	pixman_region32_t frame;
+-	bool cutout = slices->surface && !wlr_box_empty(&slices->cutout);
++	bool cutout = !wlr_box_empty(&slices->cutout);
+ 	if (cutout) {
+ 		pixman_region32_t client_area;
+ 		pixman_region32_init_rect(&client_area, slices->cutout.x, slices->cutout.y,
+ 			slices->cutout.width, slices->cutout.height);
+-		pixman_region32_init_rect(&frame, 0, 0, slices->surface->current.width,
+-			slices->surface->current.height);
++		pixman_region32_init_rect(&frame, 0, 0, surface->current.width,
++			surface->current.height);
+ 		pixman_region32_subtract(&frame, &frame, &client_area);
+ 		pixman_region32_fini(&client_area);
+ 		if (region) {
+@@ -347,11 +353,26 @@ apply_shape(struct xwayland_slices *slices, uint32_t window)
  		}
  		region = &frame;
  	}
 +	pixman_region32_t viewport_shape;
-+	struct wlr_xwayland_surface *xsurface = slices->surface
-+		? wlr_xwayland_surface_try_from_wlr_surface(slices->surface) : NULL;
-+	bool scaled = region && !cutout && xsurface && xsurface->width && xsurface->height
-+		&& slices->surface->current.viewport.has_dst;
++	bool scaled = region && !cutout && xsurface->width && xsurface->height
++		&& surface->current.viewport.has_dst;
 +	if (scaled) {
 +		/* The X shape is in window pixels. The scene sees the viewport destination. */
 +		pixman_region32_init(&viewport_shape);
 +		wlr_region_scale_xy(&viewport_shape, region,
-+			(float)slices->surface->current.width / xsurface->width,
-+			(float)slices->surface->current.height / xsurface->height);
++			(float)surface->current.width / xsurface->width,
++			(float)surface->current.height / xsurface->height);
 +		region = &viewport_shape;
 +	}
  	for (int i = 0; i < slices->count; i++) {
- 		if (slices->slice[i].scene_surface) {
- 			wlr_scene_surface_set_shape(slices->slice[i].scene_surface, region);
+-		if (slices->slice[i].scene_surface) {
+-			wlr_scene_surface_set_shape(slices->slice[i].scene_surface, region);
++		struct wlr_scene_surface *scene = slices->slice[i].scene_surface;
++		if (scene && scene->surface == surface) {
++			wlr_scene_surface_set_shape(scene, region);
  		}
  	}
 +	if (scaled) {
@@ -50,6 +104,64 @@ index f6c1c2d..d02b66d 100644
  	if (cutout) {
  		pixman_region32_fini(&frame);
  	}
+@@ -363,7 +384,7 @@ xwayland_frame_cutout(struct view *view, const struct wlr_box *cutout)
+ 	struct xwayland_view *xview = wl_container_of(view, xview, base);
+ 	if (!wlr_box_equal(&xview->slices.cutout, cutout)) {
+ 		xview->slices.cutout = *cutout;
+-		apply_shape(&xview->slices, xview->xwayland_surface->window_id);
++		apply_shape(&xview->slices, xview->xwayland_surface);
+ 	}
+ }
+ 
+@@ -380,7 +401,7 @@ reapply_shape(uint32_t window)
+ 		if (view->type == LAB_XWAYLAND_VIEW) {
+ 			struct xwayland_view *xview = wl_container_of(view, xview, base);
+ 			if (xview->xwayland_surface && xview->xwayland_surface->window_id == window) {
+-				apply_shape(&xview->slices, window);
++				apply_shape(&xview->slices, xview->xwayland_surface);
+ 				mapped |= view->mapped;
+ 			}
+ 		}
+@@ -388,7 +409,7 @@ reapply_shape(uint32_t window)
+ 	struct xwayland_unmanaged *unmanaged;
+ 	wl_list_for_each(unmanaged, &the_server->unmanaged_surfaces, link) {
+ 		if (unmanaged->xwayland_surface->window_id == window) {
+-			apply_shape(&unmanaged->slices, window);
++			apply_shape(&unmanaged->slices, unmanaged->xwayland_surface);
+ 			mapped = true;  /* listed while mapped */
+ 		}
+ 	}
+@@ -444,14 +465,14 @@ xwayland_slices_show(struct server *server, struct xwayland_slices *slices,
+ {
+ 	struct part parts[XWAYLAND_MAX_SLICES];
+ 	int count = layout_parts(server, xbox, parts);
+-	/* Slices of a destroyed surface are gone with it */
+-	bool gone = false;
++	/* handle_slice_destroy clears the scene pointer when its surface
++	 * goes away. Never cache a separate, untracked wlr_surface pointer. */
+ 	for (int i = 0; i < slices->count; i++) {
+-		gone |= !slices->slice[i].scene_surface;
+-	}
+-	if (slices->surface != surface || gone) {
+-		xwayland_slices_clear(slices);
+-		slices->surface = surface;
++		struct wlr_scene_surface *scene = slices->slice[i].scene_surface;
++		if (!scene || scene->surface != surface) {
++			xwayland_slices_clear(slices);
++			break;
++		}
+ 	}
+ 	while (slices->count > count) {
+ 		struct xwayland_slice *slice = &slices->slice[--slices->count];
+@@ -485,7 +506,7 @@ xwayland_slices_show(struct server *server, struct xwayland_slices *slices,
+ 			parts[i].box.x - origin_x, parts[i].box.y - origin_y);
+ 	}
+ 	struct wlr_xwayland_surface *xsurface = wlr_xwayland_surface_try_from_wlr_surface(surface);
+-	apply_shape(slices, xsurface ? xsurface->window_id : 0);
++	apply_shape(slices, xsurface);
+ }
+ 
+ /* zxdg_output_manager_v1 for Xwayland: logical size and position in X space */
 diff --git a/src/xwayland.c b/src/xwayland.c
 index 857428d..7a92b6e 100644
 --- a/src/xwayland.c
