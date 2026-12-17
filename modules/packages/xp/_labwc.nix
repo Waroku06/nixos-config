@@ -3,7 +3,6 @@
   fetchFromGitHub,
   fetchFromGitLab,
   gitMinimal,
-  python3,
   meson,
   ninja,
   pkg-config,
@@ -63,7 +62,6 @@ stdenv.mkDerivation {
   };
   nativeBuildInputs = [
     gitMinimal
-    python3
     meson
     ninja
     pkg-config
@@ -100,8 +98,10 @@ stdenv.mkDerivation {
     cp -r ${wlroots} subprojects/wlroots
     cp -r ${libsfdo} subprojects/libsfdo
     chmod -R u+w subprojects
-    python3 ${win4wineSrc}/wine/patch-state.py . ${win4wineSrc}/wayland/patches/labwc --apply
-    python3 ${win4wineSrc}/wine/patch-state.py subprojects/wlroots ${win4wineSrc}/wayland/patches/wlroots --apply
+    git apply ${win4wineSrc}/wayland/patches/labwc/0001-win4wine.patch
+    while read -r patch; do
+      git apply --directory=subprojects/wlroots "${win4wineSrc}/wayland/patches/wlroots/$patch"
+    done < ${win4wineSrc}/wayland/patches/wlroots/series
     git apply --directory=subprojects/wlroots ${./wlroots-shaped-opacity.patch}
     git apply --directory=subprojects/wlroots ${./wlroots-explicit-sync.patch}
     git apply --directory=subprojects/wlroots ${./wlroots-xwayland-randr.patch}
@@ -109,8 +109,10 @@ stdenv.mkDerivation {
     git apply ${./labwc-explicit-sync.patch}
     git apply ${./labwc-xp-dialog-focus.patch}
     git apply ${./labwc-fullscreen.patch}
+    git apply ${./labwc-window-pid.patch}
     git apply ${./labwc-xwayland-viewport.patch}
     git apply ${./labwc-xp-dialog-background.patch}
+    git apply ${./labwc-frame-map.patch}
   '';
   mesonFlags = [
     "--force-fallback-for=wlroots-0.18,libsfdo-basedir,libsfdo-desktop,libsfdo-icon"

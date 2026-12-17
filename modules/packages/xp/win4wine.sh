@@ -258,6 +258,10 @@ start_supervisor() {
         python3 "$tree/session/session_settings.py" "$config" > "$WIN4WINE_IPC/session.json"
         config=$WIN4WINE_IPC/session.json
     fi
+    if [[ -n ${WIN4WINE_LIGHTDM_SESSION:-} && -n ${WIN4WINE_IPC:-} && -n ${LABWC_PID:-} ]]; then
+        # exec 保持当前 PID，监听程序只在本次 Wayland 登录期间运行。
+        python3 "$tree/session/prepare-shutdown.py" "$$" "$LABWC_PID" &
+    fi
     exec "$bridge/supervisor" --config "$config"
 }
 

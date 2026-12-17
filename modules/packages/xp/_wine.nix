@@ -2,7 +2,6 @@
   fetchFromGitHub,
   gitMinimal,
   lib,
-  python3,
   wineWow64Packages,
   win4wineSrc,
 }:
@@ -36,10 +35,11 @@ wine.overrideAttrs (old: {
   patches = [ ];
   nativeBuildInputs = old.nativeBuildInputs ++ [
     gitMinimal
-    python3
   ];
   postPatch = ''
-    python3 ${win4wineSrc}/wine/patch-state.py "$PWD" ${win4wineSrc}/wine/patches --apply
+    while read -r patch; do
+      git apply "${win4wineSrc}/wine/patches/$patch"
+    done < ${win4wineSrc}/wine/patches/series
     git apply ${./wine-z-recycle.patch}
     git apply ${./wine-x11-surface-shape.patch}
     git apply ${./wine-x11-child-presentation.patch}

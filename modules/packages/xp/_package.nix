@@ -58,8 +58,15 @@
   writeShellScriptBin,
 }:
 let
-  version = "0.18.0-unstable-2026-12-11";
+  version = "0.20.0-unstable-2026-12-17";
   win4wineSrc = fetchFromGitHub {
+    owner = "mikuta0407";
+    repo = "win4wine";
+    rev = "b9f0097fd74fc2e861b8bb32a64d1254313ecbb1";
+    hash = "sha256-C0mjsFsFvpEBih3P2TUBoXa+11HF9Q6Ayy8A3SqBJ/c=";
+  };
+  # 上游已改用 w4w，简体中文介质提取和前缀升级仍使用原版 Python 脚本。
+  setupSrc = fetchFromGitHub {
     owner = "mikuta0407";
     repo = "win4wine";
     rev = "c7bae378ea886ce664321663095ac3b873abec70";
@@ -68,6 +75,7 @@ let
   patches = [
     ./zh-cn.patch
     ./nixos-desktop.patch
+    ./taskbar.patch
   ];
   wine = callPackage ./_wine.nix { inherit win4wineSrc; };
   labwc = callPackage ./_labwc.nix { inherit win4wineSrc; };
@@ -143,6 +151,13 @@ stdenv.mkDerivation {
   pname = "win4wine";
   inherit version patches;
   src = win4wineSrc;
+  prePatch = ''
+    mkdir -p extract xp-explorer/scripts
+    cp ${setupSrc}/extract/*.py extract/
+    cp ${setupSrc}/prefix/*.py prefix/
+    cp ${setupSrc}/xp-explorer/scripts/*.py xp-explorer/scripts/
+    chmod u+w extract/*.py prefix/*.py xp-explorer/scripts/*.py
+  '';
 
   nativeBuildInputs = [
     gobject-introspection
@@ -167,10 +182,20 @@ stdenv.mkDerivation {
   dontStrip = true;
   passthru = {
     inherit wine labwc;
+    tests.prepare-shutdown = stdenv.mkDerivation {
+      name = "win4wine-prepare-shutdown";
+      nativeBuildInputs = [ dbus ];
+      dontUnpack = true;
+      installPhase = ''
+        dbus-run-session --config-file=${dbus}/share/dbus-1/session.conf -- \
+          ${python}/bin/python3 ${./test-prepare-shutdown.py} ${./prepare-shutdown.py}
+        touch "$out"
+      '';
+    };
     tests.xwayland-shape = stdenv.mkDerivation {
       name = "win4wine-xwayland-shape";
       src = win4wineSrc;
-      inherit patches;
+      patches = [ ./wayland-compositor-test.patch ];
       nativeBuildInputs = [
         wlr-randr
         xwayland
@@ -180,10 +205,11 @@ stdenv.mkDerivation {
       dontConfigure = true;
       dontBuild = true;
       installPhase = ''
-        export HOME="$TMPDIR" LABWC=${labwc}/bin/labwc W4W_TEST_SHAPE_REMAP=1
+        export HOME="$TMPDIR" LABWC=${labwc}/bin/labwc
         # 让释放后的 surface 更容易暴露出来，仅在测试中改变分配器行为。
         export MALLOC_PERTURB_=91 GLIBC_TUNABLES=glibc.malloc.tcache_count=0
-        xvfb-run -a -s '-screen 0 1600x1000x24' python3 tests/wayland_compositor.py
+        W4W_TEST_SHAPE_REMAP=1 xvfb-run -a -s '-screen 0 1600x1000x24' python3 tests/wayland_compositor.py
+        W4W_TEST_TASKBAR=1 xvfb-run -a -s '-screen 0 1600x1000x24' python3 tests/wayland_compositor.py
         touch "$out"
       '';
     };
@@ -254,8 +280,9 @@ stdenv.mkDerivation {
     cp -r .local/bridge "$tree/.local/"
     bridge="$tree/.local/bridge"
     mv "$bridge/win4wine-network" "$out/libexec/win4wine/"
-    rm "$bridge/"{welcome-render,ros-render,w7-render}
+    rm "$bridge/"{welcome-render,ros-render,w7-render,w2k-render}
     install -m644 ${./open-with.py} "$tree/session/open-with.py"
+    install -m644 ${./prepare-shutdown.py} "$tree/session/prepare-shutdown.py"
     install -Dm644 LICENSE "$out/share/doc/win4wine/LICENSE"
     substituteInPlace "$tree/wayland/session.sh" \
       --replace-fail '"$root/.local/bridge/supervisor" "$@"' '"$root/../../libexec/win4wine/run" _wayland-session'

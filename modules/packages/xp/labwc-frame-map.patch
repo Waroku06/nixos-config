@@ -1,0 +1,15 @@
+diff --git a/src/win4wine.c b/src/win4wine.c
+--- a/src/win4wine.c
++++ b/src/win4wine.c
+@@ -173,7 +173,10 @@ struct show_when_drawn {
+ static void
+ show_when_drawn_finish(struct show_when_drawn *s, bool show)
+ {
+-	if (show && (!s->view || (s->view->mapped && !s->view->minimized))) {
++	/* Only pair_frames may reveal an XP frame, after restack has put it
++	 * below its client. Xwayland can commit before frames.tsv arrives. */
++	if (show && (!s->view || (s->view->mapped && !s->view->minimized
++			&& win4wine_kind(s->view) != WIN4WINE_FRAME))) {
+ 		wlr_scene_node_set_enabled(s->node, true);
+ 	}
+ 	wl_list_remove(&s->commit.link);

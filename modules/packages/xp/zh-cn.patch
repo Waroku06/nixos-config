@@ -1,5 +1,5 @@
 diff --git a/bridge-wm/build.sh b/bridge-wm/build.sh
-index b519852..90adec1 100755
+index 87f5ad8..65d5ea0 100755
 --- a/bridge-wm/build.sh
 +++ b/bridge-wm/build.sh
 @@ -127,7 +127,7 @@ helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$roo
@@ -116,10 +116,10 @@ index d8d6d9a..eff6c90 100644
  
  
 diff --git a/greeter/ldm.c b/greeter/ldm.c
-index 9a83041..0832589 100644
+index 8c38699..97ccfae 100644
 --- a/greeter/ldm.c
 +++ b/greeter/ldm.c
-@@ -161,6 +161,7 @@ static struct {
+@@ -164,6 +164,7 @@ static struct {
      const char *(*user_get_session)(void *);
      GList *(*get_sessions)(void);
      const char *(*session_get_key)(void *);
@@ -127,7 +127,7 @@ index 9a83041..0832589 100644
      gboolean (*get_can_suspend)(void);
      gboolean (*suspend)(GError **);
      gboolean (*get_can_hibernate)(void);
-@@ -230,6 +231,7 @@ gboolean ldm_open(const LdmCallbacks *given, void *data, char **problem)
+@@ -233,6 +234,7 @@ gboolean ldm_open(const LdmCallbacks *given, void *data, char **problem)
          {&l.user_get_session, "lightdm_user_get_session"},
          {&l.get_sessions, "lightdm_get_sessions"},
          {&l.session_get_key, "lightdm_session_get_key"},
@@ -135,7 +135,7 @@ index 9a83041..0832589 100644
          {&l.get_can_suspend, "lightdm_get_can_suspend"},
          {&l.suspend, "lightdm_suspend"},
          {&l.get_can_hibernate, "lightdm_get_can_hibernate"},
-@@ -326,42 +328,37 @@ gboolean ldm_is_authenticated(void)
+@@ -331,42 +333,37 @@ gboolean ldm_is_authenticated(void)
  
  char *ldm_login_session(const char *saved, char **installed, const char *default_session)
  {
@@ -199,10 +199,10 @@ index 9a83041..0832589 100644
  }
  
 diff --git a/greeter/ldm.h b/greeter/ldm.h
-index 81d0d7e..6b6f3de 100644
+index 2e411a9..58e44c4 100644
 --- a/greeter/ldm.h
 +++ b/greeter/ldm.h
-@@ -38,6 +38,8 @@ gboolean ldm_is_authenticated(void);
+@@ -42,6 +42,8 @@ gboolean ldm_is_authenticated(void);
  /* The session to start for a user who last used SAVED (may be NULL), as
   * ldm_login_session chooses among the installed ones. */
  char *ldm_session_for(const char *saved);
@@ -226,10 +226,10 @@ index d4e6e0c..1cda850 100644
      box.dpi = x->dpi;
      box.loose = TRUE;
 diff --git a/greeter/permission.c b/greeter/permission.c
-index 5e23407..78067dd 100644
+index a70b75d..ffbeeb2 100644
 --- a/greeter/permission.c
 +++ b/greeter/permission.c
-@@ -123,6 +123,15 @@ const char *word(const char *text)
+@@ -128,6 +128,15 @@ const char *word(const char *text)
          {"Action:", "操作:"}, {"User name:", "ユーザー名:"}, {"Password:", "パスワード:"}, {"Cancel", "キャンセル"},
          {"User Accounts", "ユーザー アカウント"},
      };
@@ -245,7 +245,7 @@ index 5e23407..78067dd 100644
      if (!strcmp(session_language(), "ja"))
          for (gsize i = 0; i < G_N_ELEMENTS(japanese); i++)
              if (!strcmp(japanese[i][0], text))
-@@ -1258,7 +1267,8 @@ int main(int argc, char **argv)
+@@ -1342,7 +1351,8 @@ int main(int argc, char **argv)
          } else if (resources) {
              GArray *languages = res_languages(resources, RT_STRING);
              for (guint i = 0; i < languages->len; i++)
@@ -256,7 +256,7 @@ index 5e23407..78067dd 100644
              res_free(resources);
              if (english)
 diff --git a/greeter/welcome.c b/greeter/welcome.c
-index 81f170e..9a23090 100644
+index e714df3..a41f9d5 100644
 --- a/greeter/welcome.c
 +++ b/greeter/welcome.c
 @@ -205,11 +205,13 @@ char *json_value(const char *text, const char *key)
@@ -286,7 +286,7 @@ index 81f170e..9a23090 100644
 @@ -308,8 +310,7 @@ PangoContext *text_context(void)
  Assets *assets_open(const char *root, const char *cache, char **problem)
  {
-     /* What the screen needs from extract/extract.py's output. */
+     /* What the screen needs from w4w extract's output. */
 -    static const char *const required[] = {"system32/logonui.exe", "system32/msgina.dll", "system32/winlogon.exe",
 -                                           "fonts/msgothic.ttc"};
 +    static const char *const required[] = {"system32/logonui.exe", "system32/msgina.dll", "system32/winlogon.exe"};
@@ -443,7 +443,7 @@ index d36719e..a0b69d7 100644
          g_setenv("XCURSOR_THEME", theme, TRUE);
          g_setenv("XCURSOR_SIZE", dpi > 144 ? "64" : "32", TRUE);   /* XP's cursors double above 144 DPI */
 diff --git a/greeter/xp-lock.c b/greeter/xp-lock.c
-index ee589ea..fdf1b4c 100644
+index 1c04bd3..e7ba17f 100644
 --- a/greeter/xp-lock.c
 +++ b/greeter/xp-lock.c
 @@ -156,8 +156,8 @@ static gboolean setup(const char *assets_option, int dpi)
@@ -458,7 +458,7 @@ index ee589ea..fdf1b4c 100644
              return FALSE;
          }
 diff --git a/greeter/xp-splash.c b/greeter/xp-splash.c
-index 3e93b33..891efff 100644
+index 993ef0f..e565808 100644
 --- a/greeter/xp-splash.c
 +++ b/greeter/xp-splash.c
 @@ -85,7 +85,7 @@ int main(int argc, char **argv)
@@ -552,7 +552,7 @@ index 9f078ed..e7ade43 100755
                          '[Taskbar]', 'Command=ToggleDesktop')
  
 diff --git a/session/keyboard.c b/session/keyboard.c
-index 8ed70b6..42ac5bd 100644
+index 68eff50..b662e30 100644
 --- a/session/keyboard.c
 +++ b/session/keyboard.c
 @@ -50,6 +50,7 @@ static const char *const LAYOUTS[][3] = {
@@ -564,52 +564,49 @@ index 8ed70b6..42ac5bd 100644
      { "00000437", "ge", "" }, { "0000042b", "am", "" }, { "0000042f", "mk", "" }, { "0000041c", "al", "" },
      { "00000439", "in", "" }, { "00000438", "fo", "" }, { "0000043f", "kz", "" },
 diff --git a/session/linux-apps.c b/session/linux-apps.c
-index 559f1aa..5cd879a 100644
+index 1ae1f41..1ff8532 100644
 --- a/session/linux-apps.c
 +++ b/session/linux-apps.c
-@@ -44,23 +44,23 @@
- static const int ICON_SIZES[] = { 16, 32, 48 };
- 
- /* XDG main categories to Start menu folders, as on XP where one exists
-- * (Japanese, other languages). The first category of an entry that is listed
-+ * (Japanese, English, Simplified Chinese). The first category of an entry that is listed
-  * here decides; TerminalEmulator goes with XP's command prompt. */
--static const char *const FOLDERS[][3] = {
--    { "TerminalEmulator", "アクセサリ", "Accessories" },
--    { "AudioVideo", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment" },
--    { "Audio", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment" },
--    { "Video", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment" },
--    { "Development", "開発", "Development" },
--    { "Education", "教育", "Education" },
--    { "Game", "ゲーム", "Games" },
--    { "Graphics", "グラフィックス", "Graphics" },
--    { "Network", "インターネット", "Internet" },
--    { "Office", "オフィス", "Office" },
--    { "Science", "科学", "Science" },
--    { "Settings", "設定", "Settings" },
--    { "System", "アクセサリ\\システム ツール", "Accessories\\System Tools" },
--    { "Utility", "アクセサリ", "Accessories" },
-+static const char *const FOLDERS[][4] = {
-+    { "TerminalEmulator", "アクセサリ", "Accessories", "附件" },
-+    { "AudioVideo", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "附件\\娱乐" },
-+    { "Audio", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "附件\\娱乐" },
-+    { "Video", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "附件\\娱乐" },
-+    { "Development", "開発", "Development", "开发" },
-+    { "Education", "教育", "Education", "教育" },
-+    { "Game", "ゲーム", "Games", "游戏" },
-+    { "Graphics", "グラフィックス", "Graphics", "图形" },
-+    { "Network", "インターネット", "Internet", "互联网" },
-+    { "Office", "オフィス", "Office", "办公" },
-+    { "Science", "科学", "Science", "科学" },
-+    { "Settings", "設定", "Settings", "设置" },
-+    { "System", "アクセサリ\\システム ツール", "Accessories\\System Tools", "附件\\系统工具" },
-+    { "Utility", "アクセサリ", "Accessories", "附件" },
+@@ -48,21 +48,21 @@ static const int ICON_SIZES[] = { 16, 32, 48 };
+  * folders under their English names, which desktop.ini translates (`w4w
+  * win7`). The first category of an entry that is listed here decides;
+  * TerminalEmulator goes with XP's command prompt. */
+-static const char *const FOLDERS[][4] = {
+-    { "TerminalEmulator", "アクセサリ", "Accessories", "Accessories" },
+-    { "AudioVideo", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "Accessories\\エンターテイメント" },
+-    { "Audio", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "Accessories\\エンターテイメント" },
+-    { "Video", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "Accessories\\エンターテイメント" },
+-    { "Development", "開発", "Development", "開発" },
+-    { "Education", "教育", "Education", "教育" },
+-    { "Game", "ゲーム", "Games", "Games" },
+-    { "Graphics", "グラフィックス", "Graphics", "グラフィックス" },
+-    { "Network", "インターネット", "Internet", "インターネット" },
+-    { "Office", "オフィス", "Office", "オフィス" },
+-    { "Science", "科学", "Science", "科学" },
+-    { "Settings", "設定", "Settings", "設定" },
+-    { "System", "アクセサリ\\システム ツール", "Accessories\\System Tools", "Accessories\\System Tools" },
+-    { "Utility", "アクセサリ", "Accessories", "Accessories" },
++static const char *const FOLDERS[][5] = {
++    { "TerminalEmulator", "アクセサリ", "Accessories", "Accessories", "附件" },
++    { "AudioVideo", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "Accessories\\エンターテイメント", "附件\\娱乐" },
++    { "Audio", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "Accessories\\エンターテイメント", "附件\\娱乐" },
++    { "Video", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "Accessories\\エンターテイメント", "附件\\娱乐" },
++    { "Development", "開発", "Development", "開発", "开发" },
++    { "Education", "教育", "Education", "教育", "教育" },
++    { "Game", "ゲーム", "Games", "Games", "游戏" },
++    { "Graphics", "グラフィックス", "Graphics", "グラフィックス", "图形" },
++    { "Network", "インターネット", "Internet", "インターネット", "互联网" },
++    { "Office", "オフィス", "Office", "オフィス", "办公" },
++    { "Science", "科学", "Science", "科学", "科学" },
++    { "Settings", "設定", "Settings", "設定", "设置" },
++    { "System", "アクセサリ\\システム ツール", "Accessories\\System Tools", "Accessories\\System Tools", "附件\\系统工具" },
++    { "Utility", "アクセサリ", "Accessories", "Accessories", "附件" },
  };
  
  /* Desktop entries ------------------------------------------------------------ */
-@@ -389,13 +389,13 @@ static char **command(GHashTable *entry, const char *path)
-     return args;
- }
+@@ -393,13 +393,13 @@ static char **command(GHashTable *entry, const char *path)
+ 
+ static bool WIN7;
  
 -static const char *folder(GHashTable *entry, bool japanese)
 +static const char *folder(GHashTable *entry, int column)
@@ -618,12 +615,12 @@ index 559f1aa..5cd879a 100644
      const char *result = "";
      for (size_t i = 0; i < G_N_ELEMENTS(FOLDERS) && !*result; i++)
          if (g_strv_contains((const char *const *)categories, FOLDERS[i][0]))
--            result = FOLDERS[i][japanese ? 1 : 2];
-+            result = FOLDERS[i][column];
+-            result = FOLDERS[i][japanese ? (WIN7 ? 3 : 1) : 2];
++            result = FOLDERS[i][column == 1 && WIN7 ? 3 : column];
      g_strfreev(categories);
      return result;
  }
-@@ -984,7 +984,7 @@ static char *launcher_name(const char *file_id)
+@@ -988,7 +988,7 @@ static char *launcher_name(const char *file_id)
      return g_string_free(out, FALSE);
  }
  
@@ -632,7 +629,7 @@ index 559f1aa..5cd879a 100644
  
  /* file ID -> Item for the current desktop entries. */
  static GHashTable *wanted(void)
-@@ -1004,7 +1004,7 @@ static GHashTable *wanted(void)
+@@ -1008,7 +1008,7 @@ static GHashTable *wanted(void)
              g_free(name);
              continue;
          }
@@ -641,21 +638,21 @@ index 559f1aa..5cd879a 100644
          char *link = g_strdup_printf("%s (Linux)", name);
          for (int number = 2;; number++) {
              char *lower = g_utf8_strdown(link, -1), *key = g_strdup_printf("%s\x01%s", directory, lower);
-@@ -1577,7 +1577,8 @@ static int usage(void)
+@@ -1595,7 +1595,8 @@ static int usage(void)
  int main(int argc, char **argv)
  {
      LOCALES = locale_names();
 -    JAPANESE = LOCALES[0] && !strcmp(LOCALES[g_strv_length(LOCALES) - 1], "ja");
 +    folder_column = g_strv_contains((const char *const *)LOCALES, "ja") ? 1 :
-+                    g_strv_contains((const char *const *)LOCALES, "zh_CN") ? 3 : 2;
++                    g_strv_contains((const char *const *)LOCALES, "zh_CN") ? 4 : 2;
      if (argc == 2 && !strcmp(argv[1], "--wanted")) {
          print_wanted();
          return 0;
 diff --git a/session/supervisor.c b/session/supervisor.c
-index 6a41a03..f958660 100644
+index 38a82f8..9785191 100644
 --- a/session/supervisor.c
 +++ b/session/supervisor.c
-@@ -1821,11 +1821,11 @@ static void setup(const char *config_path)
+@@ -1847,11 +1847,11 @@ static void setup(const char *config_path)
          S.env = env_set(S.env, "XCURSOR_THEME", theme_name);
      }
      /* Linux applications take the XP shell's UI font: MS UI Gothic on
@@ -721,7 +718,7 @@ index e27bf5e..9a6b02d 100644
      assert wanted['editor.desktop']['description'] == 'Edit text'
      assert wanted['browser.desktop']['arguments'] == 'true --name=Browser', wanted['browser.desktop']
 diff --git a/tests/xp_greeter.py b/tests/xp_greeter.py
-index 038381b..a39ac05 100644
+index 86838a4..ff63291 100644
 --- a/tests/xp_greeter.py
 +++ b/tests/xp_greeter.py
 @@ -156,8 +156,8 @@ class Greeter(unittest.TestCase):
@@ -736,7 +733,7 @@ index 038381b..a39ac05 100644
          self.assertIn('ESETROOT_PMAP_ID(PIXMAP)', self.tool('xprop', '-root'))
          self.check('logon', mode='logon', selected=1, prompt=False, status=self.status_line())
 diff --git a/xp-explorer/helpers/linuxcols.c b/xp-explorer/helpers/linuxcols.c
-index bd3e0e6..60ea5a7 100644
+index b8101ee..ffcf09f 100644
 --- a/xp-explorer/helpers/linuxcols.c
 +++ b/xp-explorer/helpers/linuxcols.c
 @@ -599,7 +599,8 @@ static IColumnProviderVtbl provider_vtbl =

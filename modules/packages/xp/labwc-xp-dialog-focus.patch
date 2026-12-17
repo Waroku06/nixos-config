@@ -1,8 +1,8 @@
 diff --git a/src/win4wine.c b/src/win4wine.c
-index e41ed21..115ed1f 100644
+index 23c1b39..f14f051 100644
 --- a/src/win4wine.c
 +++ b/src/win4wine.c
-@@ -1880,9 +1880,19 @@ win4wine_view_destroy(struct view *view)
+@@ -2107,9 +2107,19 @@ win4wine_view_destroy(struct view *view)
  	win4wine_changed();
  }
  
@@ -22,15 +22,13 @@ index e41ed21..115ed1f 100644
  	if (w.ipc && data_of(view)) {
  		wlr_log(WLR_DEBUG, "win4wine: focus %x kind %d", data_of(view)->id, data_of(view)->kind);
  	}
-@@ -1977,7 +1987,10 @@ win4wine_focus_on_map(struct view *view)
- 			return true;
- 		}
- 		struct wlr_xwayland_surface *xsurface = xwayland_surface_from_view(view);
--		return !data->no_activation && !(xsurface->fullscreen && xsurface->above);
-+		/* The XP dialog can map before Xwayland delivers the background's
-+		 * fullscreen and above state. Its class identifies it immediately. */
-+		return !is_xp_dimmed_screen(view) && !data->no_activation
-+			&& !(xsurface->fullscreen && xsurface->above);
+@@ -2221,7 +2231,8 @@ win4wine_focus_on_map(struct view *view)
+ 		bool asked = data->activate_on_map;
+ 		data->activate_on_map = false;
+ 		data->show_without_focus = false;
+-		return (!data->no_activation || view->been_mapped || asked)
++		return !is_xp_dimmed_screen(view)
++			&& (!data->no_activation || view->been_mapped || asked)
+ 			&& !(xsurface->fullscreen && xsurface->above);
  	}
- 	default:
- 		return true;
+ 	default: {

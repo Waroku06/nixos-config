@@ -1,0 +1,14 @@
+diff --git a/src/win4wine.c b/src/win4wine.c
+index bba3ecf..91dae9e 100644
+--- a/src/win4wine.c
++++ b/src/win4wine.c
+@@ -1278,7 +1278,8 @@ write_windows(void)
+ 		}
+ 		fputc('\n', f);
+ 		const char *app_id = view_get_string_prop(view, "app_id");
+-		fprintf(c, "%x\t", data->id);
++		pid_t pid = view->impl->get_pid ? view->impl->get_pid(view) : 0;
++		fprintf(c, "%x\t%d\t", data->id, pid > 0 ? pid : 0);
+ 		n = 0;
+ 		for (const char *p = app_id ? app_id : ""; *p && n < 100; p++, n++) {
+ 			fputc(*p == '\t' || *p == '\n' || *p == '\r' ? ' ' : *p, c);

@@ -44,10 +44,10 @@ index 479454e..4d40b96 100644
  	if (refresh <= 0 || (!output->last_frame.tv_sec && !output->last_frame.tv_nsec)
  			|| output_get_tearing_allowance(output)) {
 diff --git a/src/view.c b/src/view.c
-index 906c3e6..f1408fa 100644
+index d595cdb..c7165e4 100644
 --- a/src/view.c
 +++ b/src/view.c
-@@ -1711,6 +1711,7 @@ set_fullscreen(struct view *view, bool fullscreen)
+@@ -1712,6 +1712,7 @@ set_fullscreen(struct view *view, bool fullscreen)
  
  	view->fullscreen = fullscreen;
  	wl_signal_emit_mutable(&view->events.fullscreened, NULL);
@@ -56,10 +56,10 @@ index 906c3e6..f1408fa 100644
  	/* Re-show decorations when no longer fullscreen */
  	if (!fullscreen && view->ssd_enabled) {
 diff --git a/src/win4wine.c b/src/win4wine.c
-index 115ed1f..a8a860b 100644
+index f14f051..bba3ecf 100644
 --- a/src/win4wine.c
 +++ b/src/win4wine.c
-@@ -326,6 +326,15 @@ is_native(struct view *view)
+@@ -331,6 +331,15 @@ is_native(struct view *view)
  	return win4wine_kind(view) == WIN4WINE_NATIVE;
  }
  
@@ -75,7 +75,16 @@ index 115ed1f..a8a860b 100644
  /* A native window that is no other window's dialog: it gets a frame and a task */
  static bool
  is_native_task(struct view *view)
-@@ -1170,6 +1177,9 @@ place_frame(struct view *view)
+@@ -953,7 +962,7 @@ static bool
+ frame_shown(struct view *frame)
+ {
+ 	struct view *native = native_of_frame(frame);
+-	return native && native->mapped && !native->minimized && data_of(native)->frame_ready;
++	return native && native->mapped && !native->minimized && data_of(native)->frame_ready && !is_fullscreen(native);
+ }
+ 
+ /*
+@@ -1216,6 +1225,9 @@ place_frame(struct view *view)
  	}
  	struct wlr_box xbox;
  	x_geometry(view, &xbox);
@@ -85,14 +94,7 @@ index 115ed1f..a8a860b 100644
  	xbox.x -= data->extents[0];
  	xbox.y -= data->extents[2];
  	xbox.width += data->extents[0] + data->extents[1];
-@@ -1451,11 +1463,34 @@ pair_frames(void)
- 		}
- 		struct view *native = native_of_frame(view);
- 		struct win4wine_view *ndata = data_of(native);
--		bool shown = native && native->mapped && !native->minimized && ndata->frame_ready;
-+		bool shown = native && native->mapped && !native->minimized && ndata->frame_ready
-+			&& !is_fullscreen(native);
- 		wlr_scene_node_set_enabled(&view->scene_tree->node, view->mapped && shown);
+@@ -1507,6 +1519,27 @@ pair_frames(void)
  	}
  }
  
@@ -117,11 +119,10 @@ index 115ed1f..a8a860b 100644
 +		wlr_scene_node_set_enabled(&view->scene_tree->node, !covered);
 +	}
 +}
-+
  
  void
  win4wine_focus_changed(struct wlr_surface *surface)
-@@ -1701,6 +1729,7 @@ sync_now(void *unused)
+@@ -1928,6 +1961,7 @@ sync_now(void *unused)
  	write_windows();
  	read_frames();
  	pair_frames();
@@ -177,10 +178,10 @@ index 5616153..f6c1c2d 100644
  
  /* Apply WINDOW's shape again; false if no mapped window has that id */
 diff --git a/src/xwayland.c b/src/xwayland.c
-index 7eda298..857428d 100644
+index e5d6a3a..612a0b4 100644
 --- a/src/xwayland.c
 +++ b/src/xwayland.c
-@@ -551,6 +551,7 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
+@@ -554,6 +554,7 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
  	bool fullscreen = xwayland_surface_from_view(view)->fullscreen;
  	/* win4wine: Wine sizes a fullscreen window itself (it may span outputs) */
  	if (win4wine_client_maximizes(view)) {

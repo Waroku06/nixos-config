@@ -1,0 +1,73 @@
+diff --git a/tests/wayland_compositor.py b/tests/wayland_compositor.py
+index caeb195..07df8aa 100644
+--- a/tests/wayland_compositor.py
++++ b/tests/wayland_compositor.py
+@@ -77,7 +77,10 @@ def main():
+         print('ok')
+         return 0
+     finally:
+-        os.killpg(labwc.pid, signal.SIGTERM)
++        if labwc.poll() is not None:
++            print(f"labwc exited with status {labwc.returncode}", file=sys.stderr)
++        else:
++            os.killpg(labwc.pid, signal.SIGTERM)
+         labwc.wait(10)
+         log.close()
+         if os.environ.get('KEEP'):
+@@ -98,6 +101,9 @@ def run(d, ipc):
+         w = root.create_window(x, y, width, height, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent,
+                                background_pixel=pixel, override_redirect=override)
+         w.set_wm_name(title)
++        if not cls:
++            w.set_wm_class(title, title)
++            w.change_property(atom('_NET_WM_PID'), Xatom.CARDINAL, 32, [os.getpid()])
+         # Wine gives its windows' positions (labwc would place them otherwise)
+         w.set_wm_normal_hints(flags=(Xutil.USPosition if positioned else 0) | Xutil.USSize,
+                               x=x, y=y, width=width, height=height)
+@@ -139,6 +145,25 @@ def run(d, ipc):
+     wait(lambda: root.get_geometry().width == WIDTH and root.get_geometry().height == HEIGHT, 'X space in pixels')
+ 
+     desktop = make('desktop', 0, 0, WIDTH, HEIGHT, 'Progman')
++    if os.environ.get('W4W_TEST_SHAPE_REMAP'):
++        # Xwayland can destroy the wl_surface while keeping the X window.
++        # Change its region while hidden, then check the new surface's clip.
++        wait(lambda: shown(111, 111) == 0x406080, 'desktop visible')
++        shaped = make('shaped', 101, 101, 60, 60, 'Region', pixel=0xc02020)
++        for x in (0, 30, 0):
++            shaped.shape_rectangles(shape.SO.Set, shape.SK.Bounding, X.Unsorted, 0, 0, [(x, 0, 30, 60)])
++            d.sync()
++            time.sleep(.3)  # let labwc process the asynchronous Shape reply before remapping
++            shaped.map()
++            shaped.clear_area(exposures=False)
++            d.sync()
++            wait(lambda: shown(111 + x, 111) == 0xc02020 and shown(141 - x, 111) == 0x406080,
++                 'only the selected half of the window is visible')
++            shaped.unmap()
++            d.sync()
++            wait(lambda: shown(111 + x, 111) == 0x406080, 'shaped window hidden')
++        return
++
+     dock = make('taskbar', 0, HEIGHT - 45, WIDTH, 45, 'Shell_TrayWnd')
+     wait(lambda: prop(root, '_NET_WORKAREA') == [0, 0, WIDTH, HEIGHT - 45], 'work area less the taskbar',
+          show=lambda: prop(root, '_NET_WORKAREA'))
+@@ -170,6 +195,20 @@ def run(d, ipc):
+     # The work area less the frame, whose outer border goes past it when maximized (5 5 hidden)
+     wait(lambda: geometry(native) == (0, 39, WIDTH, HEIGHT - 45 - 39), 'maximized into the work area')
+     wait(lambda: f'{native.id:x} 0 39 {WIDTH} {HEIGHT - 45 - 39} 1 ' in read('geometry.tsv'), 'maximized flag')
++    if os.environ.get('W4W_TEST_TASKBAR'):
++        wait(lambda: f'{native.id:x}\t{os.getpid()}\tnative' in read('classes.tsv'), 'window PID')
++        other = make('other', 80, 90, 300, 200)
++        wait(lambda: f'{other.id:x}\t0\t1' in read('windows.tsv'), 'other window active')
++        for minimized in (False, True):
++            if minimized:
++                command(f'minimize {other.id:x}')
++                wait(lambda: f'{other.id:x}\t1\t' in read('windows.tsv'), 'other window minimized')
++            command(f'switch {native.id:x}')
++            wait(lambda: f'{native.id:x}\t0\t1' in read('windows.tsv'), 'maximized window active')
++            command(f'switch {other.id:x}')
++            wait(lambda: f'{other.id:x}\t0\t1' in read('windows.tsv')
++                 and stacking().index(other.id) > stacking().index(native.id), 'one switch raises other window')
++        return
+     command(f'restore {native.id:x}')
+     wait(lambda: geometry(native) == (100, 120, 500, 250), 'restored')
+ 

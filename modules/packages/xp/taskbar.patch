@@ -1,0 +1,1264 @@
+diff --git a/bridge-wm/proxy.c b/bridge-wm/proxy.c
+index 6412ca9..a7e340a 100644
+--- a/bridge-wm/proxy.c
++++ b/bridge-wm/proxy.c
+@@ -13,20 +13,35 @@
+ #include <stdio.h>
+ #include <stdint.h>
+ #include <stdlib.h>
++#include <limits.h>
+ #include <string.h>
+ #include "hung.h"
+ 
++#ifndef IDANI_CAPTION
++#define IDANI_CAPTION 3
++#endif
++#ifndef HSHELL_FLASH
++#define HSHELL_FLASH (HSHELL_REDRAW | HSHELL_HIGHBIT)
++#endif
++
+ #define MAX_CLIENTS 2048
+ struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
+     DWORD asked_activate; /* GetTickCount when "activate" was last sent for it (0: never) */
+     DWORD frame_activated; /* GetTickCount when Win32 last activated the frame (0: never) */
+     DWORD deactivated; /* GetTickCount when the client last lost the X focus (0: never) */
+     RECT workarea;
++    ULONGLONG restore_pending_until;
+     HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
++    WCHAR class_name[128];
++    unsigned pid, flash_ticks;
+     ATOM app_id;
+     ATOM relaunch[3]; /* RelaunchCommand, RelaunchIconResource, RelaunchDisplayNameResource */
+ };
++static BOOL windows7_shell(void);
++static BOOL taskbar_window(HWND hwnd);
++static void tray_stop_client_flash(const struct client *c);
+ static struct client clients[MAX_CLIENTS];
++#define FRAME_CLIENT_COLOR RGB(1, 2, 3)
+ /* WM_TIMER of a frame whose caption is painted again after an activation change. */
+ #define CAPTION_REPAINT_TIMER 0x574e
+ /* WM_TIMER of a frame whose activation is reported to the WM (WM_ACTIVATE). */
+@@ -190,9 +205,93 @@ static LRESULT icon_readback(HWND hwnd, WPARAM field)
+     return 0;
+ }
+ 
++static RECT proxy_caption_rect(const RECT *window)
++{
++    RECT r = *window;
++    r.bottom = min(r.bottom, r.top + GetSystemMetrics(SM_CYCAPTION) + GetSystemMetrics(SM_CYFRAME));
++    return r;
++}
++
++static BOOL proxy_anim_rects(HWND hwnd, struct client *c, UINT cmd, RECT *from, RECT *to)
++{
++    ANIMATIONINFO anim = {.cbSize = sizeof(anim)};
++    WINDOWPLACEMENT wp = {.length = sizeof(wp)};
++    RECT win_rc = {0}, task = {0}, work = {0}, normal_rc;
++
++    if (!SystemParametersInfoW(SPI_GETANIMATION, sizeof(anim), &anim, 0) || !anim.iMinAnimate)
++        return FALSE;
++    if (cmd == SC_MINIMIZE || (cmd == SC_RESTORE && IsIconic(hwnd)))
++    {
++        BOOL (WINAPI *taskbar_rect)(HWND, RECT *) =
++            (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "Win4WineTaskbarRect");
++        if (!taskbar_rect || !taskbar_rect(hwnd, &task)) return FALSE;
++    }
++    if (c && c->workarea.right > c->workarea.left && c->workarea.bottom > c->workarea.top)
++        work = c->workarea;
++    else
++        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
++    if (GetWindowPlacement(hwnd, &wp) && !IsRectEmpty(&wp.rcNormalPosition))
++    {
++        normal_rc = wp.rcNormalPosition;
++        OffsetRect(&normal_rc, work.left, work.top);
++    }
++    else if (c && c->width > 0 && c->height > 0)
++    {
++        SetRect(&normal_rc, c->x, c->y, c->x + c->width, c->y + c->height);
++    }
++    else
++        normal_rc = work;
++
++    if (!IsIconic(hwnd) && GetWindowRect(hwnd, &win_rc) && win_rc.right > win_rc.left && win_rc.left > -16000)
++        ;
++    else if (GetPropW(hwnd, L"Win4WineMaximized"))
++        win_rc = work;
++    else
++        win_rc = normal_rc;
++
++    if (cmd == SC_MINIMIZE)
++    {
++        *from = proxy_caption_rect(&win_rc);
++        *to = task;
++        return TRUE;
++    }
++    if (cmd == SC_RESTORE)
++    {
++        if (IsIconic(hwnd))
++        {
++            RECT target = GetPropW(hwnd, L"Win4WineMaximized") ? work : normal_rc;
++            *from = task;
++            *to = proxy_caption_rect(&target);
++            return TRUE;
++        }
++        *from = proxy_caption_rect(&win_rc);
++        *to = proxy_caption_rect(&normal_rc);
++        return TRUE;
++    }
++    if (cmd == SC_MAXIMIZE)
++    {
++        *from = proxy_caption_rect(&win_rc);
++        *to = proxy_caption_rect(&work);
++        return TRUE;
++    }
++    return FALSE;
++}
++
+ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+ {
+     unsigned long xid = (unsigned long)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
++    /* Keep native clients' alpha pixels over the desktop and other windows.
++     * The XP proxy only needs to paint its caption and borders. */
++    if (msg == WM_ERASEBKGND && (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED))
++    {
++        RECT client;
++        GetClientRect(hwnd, &client);
++        HDC dc = (HDC)wp;
++        COLORREF previous = SetDCBrushColor(dc, FRAME_CLIENT_COLOR);
++        FillRect(dc, &client, GetStockObject(DC_BRUSH));
++        SetDCBrushColor(dc, previous);
++        return 1;
++    }
+     if (msg == WM_APP + 0x574 && lp == 0x57344931) return icon_readback(hwnd, wp);
+     if (msg == WM_NCCREATE)
+     {
+@@ -248,10 +347,20 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+         if (msg == WM_CLOSE) { command("close", xid); return 0; }
+         if (msg == WM_SYSCOMMAND)
+         {
+-            if ((wp & 0xfff0) == SC_MINIMIZE) { command("minimize", xid); return 0; }
+-            if ((wp & 0xfff0) == SC_MAXIMIZE)
+-            { command(GetPropW(hwnd, L"Win4WineMaximized") ? "restore" : "maximize", xid); return 0; }
+-            if ((wp & 0xfff0) == SC_RESTORE && snap_moving(hwnd))
++            struct client *sc = find_client(xid);
++            UINT cmd = wp & 0xfff0;
++            if (cmd == SC_MINIMIZE) { command("minimize", xid); return 0; }
++            if (cmd == SC_MAXIMIZE)
++            {
++                BOOL was_max = GetPropW(hwnd, L"Win4WineMaximized") != NULL;
++                RECT from, to;
++                BOOL anim = !windows7_shell() && !IsIconic(hwnd) &&
++                            proxy_anim_rects(hwnd, sc, was_max ? SC_RESTORE : SC_MAXIMIZE, &from, &to);
++                if (anim) DrawAnimatedRects(hwnd, IDANI_CAPTION, &from, &to);
++                command(was_max ? "restore" : "maximize", xid);
++                return 0;
++            }
++            if (cmd == SC_RESTORE && snap_moving(hwnd))
+             {
+                 /* Window snapping: Wine's move loop restores a maximized
+                  * window dragged by its caption, and moves it on at once. */
+@@ -259,8 +368,34 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+                 RemovePropW(hwnd, L"Win4WineMaximized");
+                 return DefWindowProcW(hwnd, msg, wp, lp);
+             }
+-            if ((wp & 0xfff0) == SC_RESTORE)
+-            { command(IsIconic(hwnd) ? "activate" : "restore", xid); return 0; }
++            if (cmd == SC_RESTORE)
++            {
++                if (IsIconic(hwnd))
++                {
++                    if (sc && !GetEnvironmentVariableW(L"WIN4WINE_SHELL", NULL, 0))
++                    {
++                        RECT from, to;
++                        ULONGLONG now = GetTickCount64();
++                        /* Explorer can request the same restore several times
++                         * before the WM acknowledges it in windows.tsv. */
++                        if (sc->restore_pending_until > now) return 0;
++                        sc->restore_pending_until = now + 2000;
++                        if (proxy_anim_rects(hwnd, sc, SC_RESTORE, &from, &to))
++                            DrawAnimatedRects(hwnd, IDANI_CAPTION, &from, &to);
++                    }
++                    /* An explicit restore is a task switch, not a delayed focus echo. */
++                    command("switch", xid);
++                }
++                else
++                {
++                    RECT from, to;
++                    if (!windows7_shell() && GetPropW(hwnd, L"Win4WineMaximized") &&
++                        proxy_anim_rects(hwnd, sc, SC_RESTORE, &from, &to))
++                        DrawAnimatedRects(hwnd, IDANI_CAPTION, &from, &to);
++                    command("restore", xid);
++                }
++                return 0;
++            }
+         }
+         /* While Wine's move loop drags the frame, the WM keeps the client
+          * with it; the final rectangle is still sent, for clients that the
+@@ -290,7 +425,12 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+              * switching to them, and the foreground went back to them from
+              * the window that was active before Win+D. */
+             if (c) c->frame_activated = GetTickCount() | 1;
+-            SetTimer(hwnd, ACTIVATE_TIMER, 80, NULL);
++            if (taskbar_window((HWND)lp))
++            {
++                KillTimer(hwnd, ACTIVATE_TIMER);
++                command("switch", xid);
++            }
++            else SetTimer(hwnd, ACTIVATE_TIMER, 80, NULL);
+         }
+         if (msg == WM_TIMER && wp == ACTIVATE_TIMER)
+         {
+@@ -939,7 +1079,6 @@ static void client_app_id(struct client *c)
+     FILE *file;
+     ATOM atom;
+ 
+-    if (!windows7_shell()) return;
+     swprintf(id, ARRAYSIZE(id), L"Win4Wine.Linux.Window.%lx", c->xid);
+     swprintf(path, MAX_PATH + 32, L"%ls\\classes.tsv", directory);
+     if ((file = _wfopen(path, L"rb")))
+@@ -948,17 +1087,21 @@ static void client_app_id(struct client *c)
+         {
+             unsigned long xid;
+             int offset = 0;
+-            if (sscanf(line, "%lx\t%n", &xid, &offset) != 1 || !offset || xid != c->xid) continue;
++            unsigned pid;
++            if (sscanf(line, "%lx\t%u\t%n", &xid, &pid, &offset) != 2 || !offset || xid != c->xid) continue;
++            c->pid = pid;
+             line[strcspn(line, "\r\n")] = 0;
+             if (line[offset] && MultiByteToWideChar(CP_UTF8, 0, line + offset, -1, name, ARRAYSIZE(name)))
+             {
++                lstrcpynW(c->class_name, name, ARRAYSIZE(c->class_name));
+                 swprintf(id, ARRAYSIZE(id), L"Win4Wine.Linux.%ls", name);
+-                if (!c->relaunch[0]) client_relaunch(c, name);
++                if (windows7_shell() && !c->relaunch[0]) client_relaunch(c, name);
+             }
+             break;
+         }
+         fclose(file);
+     }
++    if (!windows7_shell()) return;
+     if (!(atom = GlobalAddAtomW(id))) return;
+     if (atom == c->app_id) { GlobalDeleteAtom(atom); return; }
+     SetPropW(c->hwnd, app_id_property, (HANDLE)(ULONG_PTR)atom);
+@@ -1108,6 +1251,7 @@ static void snapshot(void)
+         {
+             unsigned long xid, owner;
+             int hidden, active, offset = 0;
++            BOOL created = FALSE;
+             WCHAR title[1024];
+             struct client *c = NULL, *owner_frame;
+             if (sscanf(line, "%lx\t%d\t%d\t%n", &xid, &hidden, &active, &offset) != 3 || !offset) continue;
+@@ -1125,18 +1269,21 @@ static void snapshot(void)
+             if (!c) continue;
+             if (!c->xid)
+             {
++                DWORD frame_style = wm_follows_frames ? WS_EX_LAYERED : 0;
+                 c->xid = xid;
+                 c->asked_activate = 0;
+                 c->frame_activated = 0;
+                 /* As an XP dialog: owned by its owner's frame, so without a
+                  * taskbar button, and with only a close button. */
+                 if (owner_frame)
+-                    c->hwnd = CreateWindowExW(0, L"Win4WineProxy", title, WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
++                    c->hwnd = CreateWindowExW(frame_style, L"Win4WineProxy", title, WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+                         -32000, -32000, 1, 1, owner_frame->hwnd, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
+                 else
+-                    c->hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"Win4WineProxy", title, WS_OVERLAPPEDWINDOW,
++                    c->hwnd = CreateWindowExW(frame_style | WS_EX_APPWINDOW, L"Win4WineProxy", title, WS_OVERLAPPEDWINDOW,
+                         -32000, -32000, 1, 1, NULL, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
+                 if (!c->hwnd) { c->xid = 0; continue; }
++                created = TRUE;
++                if (frame_style) SetLayeredWindowAttributes(c->hwnd, FRAME_CLIENT_COLOR, 255, LWA_COLORKEY);
+                 client_app_id(c);
+                 /* before the taskbar sees the window: Windows 7's keeps the icon of an
+                  * application's first window for its button */
+@@ -1158,6 +1305,11 @@ static void snapshot(void)
+                 command(IsIconic(c->hwnd) ? "minimize" : "show", xid);
+                 continue; /* Wait for X11 to acknowledge a direct ShowWindow operation. */
+             }
++            RECT from, to;
++            BOOL animate = !created && hidden != c->hidden && !!IsIconic(c->hwnd) != hidden &&
++                           (hidden || c->restore_pending_until <= GetTickCount64()) && !windows7_shell() &&
++                           proxy_anim_rects(c->hwnd, c, hidden ? SC_MINIMIZE : SC_RESTORE, &from, &to);
++            if (!hidden) c->restore_pending_until = 0;
+             c->hidden = hidden;
+             if (hidden && !IsIconic(c->hwnd))
+             {
+@@ -1167,12 +1319,22 @@ static void snapshot(void)
+                     (c->active || (c->deactivated && GetTickCount() - c->deactivated < 1500))))
+                     minimized_now = c->hwnd;
+                 ShowWindow(c->hwnd, SW_SHOWMINNOACTIVE);
++                if (animate) DrawAnimatedRects(c->hwnd, IDANI_CAPTION, &from, &to);
++            }
++            else if (!hidden && IsIconic(c->hwnd))
++            {
++                if (animate) DrawAnimatedRects(c->hwnd, IDANI_CAPTION, &from, &to);
++                ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
+             }
+-            else if (!hidden && IsIconic(c->hwnd)) ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
+             if (active != c->active)
+             {
+                 c->active = active; /* before WM_NCACTIVATE, which proxy_proc checks */
+                 if (!active) c->deactivated = GetTickCount();
++                else
++                {
++                    c->flash_ticks = 0;
++                    tray_stop_client_flash(c);
++                }
+                 activated[activations++] = c;
+             }
+         }
+@@ -1816,19 +1978,305 @@ static struct tray_icon
+     WCHAR tip[128];
+     POINT menu_point;
+     unsigned menu_shown;
++    int notify_flashing, status_flashing, flash_phase;
++    unsigned notify_id;
++    WCHAR notify_app[128];
+ } tray_icons[MAX_TRAY];
+ static HWND tray_window;
+ static UINT taskbar_created;
++static HICON blank_icon;
++static BOOL tray_flash_timer_on;
++
++/* Desktop notifications (org.freedesktop.Notifications via bridge-wm/tray.c).
++ * tray.c writes "SEQ TAB ID TAB URGENCY TAB TIMEOUT TAB TRAY_ID TAB PID TAB APP TAB TITLE TAB BODY"
++ * to notify.tsv (urgency -1 closes ID). Matched tray icons flash in XP-native style
++ * and show the balloon on that icon; matching inactive windows alternate the
++ * taskbar's normal and attention states. */
++#define NOTIFY_TRAY_ID 0x7fff0001u
++#define NOTIFY_TIMER_ID 0x574eu
++#define TRAY_FLASH_TIMER_ID 0x574fu
++#define FLASH_INTERVAL 500
++static struct
++{
++    unsigned seq, id;
++    int added;
++    BOOL flash_phase;
++    HICON icon;
++} notify_state;
++
++static HICON tray_display_icon(const struct tray_icon *t)
++{
++    if ((t->notify_flashing || t->status_flashing) && t->flash_phase && blank_icon)
++        return blank_icon;
++    return t->icon ? t->icon : default_icon;
++}
++
++static void tray_set_icon(UINT id, HICON icon)
++{
++    NOTIFYICONDATAW data = {.cbSize = NOTIFYICONDATAW_V2_SIZE, .hWnd = tray_window,
++                            .uID = id, .uFlags = NIF_ICON, .hIcon = icon};
++    Shell_NotifyIconW(NIM_MODIFY, &data);
++}
++
++static void wtoken_normalize(const WCHAR *src, WCHAR *dst, size_t size)
++{
++    size_t len = 0;
++    if (!src || !size)
++    {
++        if (size) dst[0] = 0;
++        return;
++    }
++    while (*src && len + 1 < size)
++    {
++        WCHAR c = *src++;
++        if (c == L'-' || c == L'_' || c == L'.' || c == L' ' || c == L'\t') continue;
++        if (c >= L'A' && c <= L'Z') c = (WCHAR)(c + (L'a' - L'A'));
++        dst[len++] = c;
++    }
++    dst[len] = 0;
++    if (len > 7 && !wcscmp(dst + len - 7, L"desktop")) dst[len - 7] = 0;
++}
++
++static int wtoken_match(const WCHAR *a, const WCHAR *b)
++{
++    WCHAR na[128], nb[128];
++    size_t la, lb;
++    if (!a || !*a || !b || !*b) return 0;
++    wtoken_normalize(a, na, ARRAYSIZE(na));
++    wtoken_normalize(b, nb, ARRAYSIZE(nb));
++    la = wcslen(na);
++    lb = wcslen(nb);
++    if (la < 2 || lb < 2) return 0;
++    if (!wcscmp(na, nb)) return 2;
++    if (wcsstr(na, nb) || wcsstr(nb, na)) return 1;
++    return 0;
++}
++
++static BOOL tray_is_flashing(const struct tray_icon *t)
++{
++    return blank_icon && t->id && t->added && (t->notify_flashing || t->status_flashing);
++}
++
++static void tray_update_flash_timer(void)
++{
++    unsigned i;
++    BOOL any = notify_state.added && blank_icon;
++    if (!tray_window) return;
++    for (i = 0; i < MAX_TRAY && !any; ++i)
++        if (tray_is_flashing(&tray_icons[i])) { any = TRUE; break; }
++    for (i = 0; i < MAX_CLIENTS && !any; ++i)
++        if (clients[i].flash_ticks) { any = TRUE; break; }
++    if (any && !tray_flash_timer_on)
++        tray_flash_timer_on = SetTimer(tray_window, TRAY_FLASH_TIMER_ID, FLASH_INTERVAL, NULL) != 0;
++    else if (!any && tray_flash_timer_on)
++    {
++        KillTimer(tray_window, TRAY_FLASH_TIMER_ID);
++        tray_flash_timer_on = FALSE;
++    }
++}
++
++static void tray_stop_flash(struct tray_icon *t)
++{
++    BOOL was_hidden = t->flash_phase != 0;
++    t->notify_flashing = 0;
++    t->notify_id = 0;
++    t->notify_app[0] = 0;
++    if (!t->status_flashing)
++    {
++        t->flash_phase = 0;
++        if (was_hidden && t->added) tray_set_icon(t->id, tray_display_icon(t));
++    }
++    tray_update_flash_timer();
++}
++
++static void tray_stop_client_flash(const struct client *c)
++{
++    unsigned i;
++    WCHAR title[256] = L"";
++    if (!c || !c->hwnd) return;
++    GetWindowTextW(c->hwnd, title, ARRAYSIZE(title));
++    for (i = 0; i < MAX_TRAY; ++i)
++    {
++        struct tray_icon *t = &tray_icons[i];
++        if (!t->id || !t->notify_flashing) continue;
++        if (wtoken_match(c->class_name, t->notify_app) || wtoken_match(c->class_name, t->tip) ||
++            wtoken_match(title, t->notify_app) || wtoken_match(title, t->tip))
++            tray_stop_flash(t);
++    }
++}
++
++/* Include the active window in the comparison. Otherwise a notification
++ * from it could be attributed to a background window of the same app.
++ * A shared PID or ambiguous application name alone cannot identify a tab. */
++static void flash_matching_clients(unsigned pid, const WCHAR *app, const WCHAR *summary)
++{
++    struct client *target = NULL;
++    int best = 0;
++    DWORD count = 3;
++    for (unsigned i = 0; i < MAX_CLIENTS; ++i)
++    {
++        struct client *c = &clients[i];
++        WCHAR title[256] = L"";
++        if (!c->xid || !c->hwnd || GetWindow(c->hwnd, GW_OWNER)) continue;
++        GetWindowTextW(c->hwnd, title, ARRAYSIZE(title));
++        int score = (pid && pid == c->pid ? 32 : 0) + 8 * wtoken_match(app, c->class_name)
++                    + 3 * wtoken_match(summary, title) + wtoken_match(app, title);
++        if (score < best || !score) continue;
++        target = score > best ? c : NULL;
++        best = score;
++    }
++    if (!target || target->active) return;
++    SystemParametersInfoW(SPI_GETFOREGROUNDFLASHCOUNT, 0, &count, 0);
++    target->flash_ticks = count > 1 ? 2 * min(count - 1, UINT_MAX / 2) : 0;
++    notify(HSHELL_FLASH, target->hwnd);
++    tray_update_flash_timer();
++}
++
++static void notify_clear_icon(void)
++{
++    NOTIFYICONDATAW data = {0};
++    KillTimer(tray_window, NOTIFY_TIMER_ID);
++    if (!notify_state.added) return;
++    data.cbSize = NOTIFYICONDATAW_V2_SIZE;
++    data.hWnd = tray_window;
++    data.uID = NOTIFY_TRAY_ID;
++    Shell_NotifyIconW(NIM_DELETE, &data);
++    notify_state.added = 0;
++    notify_state.id = 0;
++    tray_update_flash_timer();
++}
++
++static void notify_report_closed(unsigned id, unsigned reason)
++{
++    char data[80];
++    if (!id) return;
++    snprintf(data, sizeof(data), "notify-closed %u %u\n", id, reason);
++    write_file_command(data, L"tray");
++}
++
++static void notify_sync(void)
++{
++    WCHAR path[MAX_PATH + 32], app_tmp[128] = L"", title_tmp[128] = L"", body_tmp[512] = L"";
++    char line[2048], *p, *tab, *app_utf8 = "", *title_utf8 = "", *body_utf8 = "";
++    unsigned seq = 0, id = 0, tray_id = 0, pid = 0;
++    int urgency = 0, timeout = 0, offset = 0;
++    struct tray_icon *target = NULL;
++    NOTIFYICONDATAW data = {0};
++    FILE *file;
++    unsigned i;
++    if (!tray_window) return;
++    swprintf(path, MAX_PATH + 32, L"%ls\\notify.tsv", directory);
++    if (!(file = _wfopen(path, L"rb"))) return;
++    if (!fgets(line, sizeof(line), file))
++    {
++        fclose(file);
++        return;
++    }
++    fclose(file);
++    line[strcspn(line, "\r\n")] = 0;
++    if (sscanf(line, "%u\t%u\t%d\t%d\t%u\t%u%n", &seq, &id, &urgency, &timeout, &tray_id, &pid, &offset) != 6 ||
++        line[offset] != '\t' || !seq || seq == notify_state.seq)
++        return;
++    notify_state.seq = seq;
++    if (urgency < 0)
++    {
++        if (notify_state.id == id) notify_clear_icon();
++        for (i = 0; i < MAX_TRAY; ++i)
++            if (tray_icons[i].id && tray_icons[i].notify_id == id) tray_stop_flash(&tray_icons[i]);
++        return;
++    }
++    p = line + offset + 1;
++    if ((tab = strchr(p, '\t')))
++    {
++        *tab = 0;
++        app_utf8 = p;
++        p = tab + 1;
++        if ((tab = strchr(p, '\t')))
++        {
++            *tab = 0;
++            title_utf8 = p;
++            body_utf8 = tab + 1;
++        }
++        else body_utf8 = p;
++    }
++    else body_utf8 = p;
++    if (!*body_utf8) return;
++    MultiByteToWideChar(CP_UTF8, 0, app_utf8, -1, app_tmp, ARRAYSIZE(app_tmp));
++    app_tmp[ARRAYSIZE(app_tmp) - 1] = 0;
++    MultiByteToWideChar(CP_UTF8, 0, title_utf8, -1, title_tmp, ARRAYSIZE(title_tmp));
++    title_tmp[ARRAYSIZE(title_tmp) - 1] = 0;
++    MultiByteToWideChar(CP_UTF8, 0, body_utf8, -1, body_tmp, ARRAYSIZE(body_tmp));
++    body_tmp[ARRAYSIZE(body_tmp) - 1] = 0;
++
++    if (tray_id)
++    {
++        for (i = 0; i < MAX_TRAY; ++i)
++            if (tray_icons[i].id == tray_id && tray_icons[i].added) { target = &tray_icons[i]; break; }
++    }
++    if (!target && *app_tmp)
++    {
++        int best = 0;
++        for (i = 0; i < MAX_TRAY; ++i)
++        {
++            int s;
++            if (!tray_icons[i].id || !tray_icons[i].added) continue;
++            if ((s = wtoken_match(app_tmp, tray_icons[i].tip)) > best) { best = s; target = &tray_icons[i]; }
++        }
++    }
++
++    flash_matching_clients(pid, *app_tmp ? app_tmp : target ? target->tip : L"", title_tmp);
++
++    data.cbSize = NOTIFYICONDATAW_V2_SIZE;
++    data.hWnd = tray_window;
++    data.uCallbackMessage = TRAY_CALLBACK;
++    lstrcpynW(data.szInfoTitle, title_tmp, ARRAYSIZE(data.szInfoTitle));
++    lstrcpynW(data.szInfo, body_tmp, ARRAYSIZE(data.szInfo));
++    data.uTimeout = timeout > 0 ? (UINT)timeout : 10000;
++    data.dwInfoFlags = urgency >= 2 ? NIIF_ERROR : (urgency == 0 ? NIIF_NONE : NIIF_INFO);
++
++    if (target)
++    {
++        notify_clear_icon();
++        target->notify_flashing = 1;
++        target->flash_phase = 1;
++        target->notify_id = id;
++        lstrcpynW(target->notify_app, app_tmp, ARRAYSIZE(target->notify_app));
++        data.uID = target->id;
++        data.uFlags = NIF_ICON | NIF_INFO;
++        data.hIcon = tray_display_icon(target);
++        Shell_NotifyIconW(NIM_MODIFY, &data);
++        tray_update_flash_timer();
++        return;
++    }
++
++    data.uID = NOTIFY_TRAY_ID;
++    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO;
++    data.hIcon = LoadIconW(NULL, urgency >= 2 ? IDI_ERROR : IDI_INFORMATION);
++    lstrcpynW(data.szTip, *title_tmp ? title_tmp : L"Notification", ARRAYSIZE(data.szTip));
++    if (notify_state.added)
++    {
++        if (!Shell_NotifyIconW(NIM_MODIFY, &data) && !Shell_NotifyIconW(NIM_ADD, &data))
++            return;
++    }
++    else if (!Shell_NotifyIconW(NIM_ADD, &data) && !Shell_NotifyIconW(NIM_MODIFY, &data))
++        return;
++    notify_state.added = 1;
++    notify_state.id = id;
++    notify_state.icon = data.hIcon;
++    notify_state.flash_phase = FALSE;
++    SetTimer(tray_window, NOTIFY_TIMER_ID, data.uTimeout + 5000, NULL);
++    tray_update_flash_timer();
++}
+ 
+ static void tray_notify(struct tray_icon *t, DWORD op)
+ {
+     NOTIFYICONDATAW data = {0};
+-    data.cbSize = sizeof(data);
++    data.cbSize = NOTIFYICONDATAW_V2_SIZE;
+     data.hWnd = tray_window;
+     data.uID = t->id;
+     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+     data.uCallbackMessage = TRAY_CALLBACK;
+-    data.hIcon = t->icon ? t->icon : default_icon;
++    data.hIcon = tray_display_icon(t);
+     lstrcpynW(data.szTip, t->tip, ARRAYSIZE(data.szTip));
+     if (op == NIM_DELETE) data.uFlags = 0;
+     /* Before the shell's taskbar exists every attempt fails; the next
+@@ -1851,6 +2299,7 @@ static void tray_remove(struct tray_icon *t)
+     if (t->icon) DestroyIcon(t->icon);
+     if (t->retired) DestroyIcon(t->retired);
+     memset(t, 0, sizeof(*t));
++    tray_update_flash_timer();
+ }
+ 
+ /* Returns whether the image changed. */
+@@ -1970,6 +2419,17 @@ static void tray_sync(void)
+             t->seen = 1;
+             changed = tray_icon_image(t) | (wcscmp(t->tip, tip) != 0) | (t->status != status);
+             wcscpy(t->tip, tip);
++            if (status == 'N' && !t->status_flashing)
++            {
++                t->status_flashing = 1;
++                t->flash_phase = 1;
++                flash_matching_clients(0, t->tip, t->notify_app);
++            }
++            else if (status != 'N' && t->status_flashing)
++            {
++                t->status_flashing = 0;
++                if (!t->notify_flashing) t->flash_phase = 0;
++            }
+             t->status = status;
+             if (!t->added) tray_notify(t, NIM_ADD);
+             else if (changed) tray_notify(t, NIM_MODIFY);
+@@ -1986,6 +2446,7 @@ static void tray_sync(void)
+         if (tray_icons[i].id && !tray_icons[i].seen) tray_remove(&tray_icons[i]);
+         else if (tray_icons[i].menu_pending) tray_menu(&tray_icons[i]);
+     }
++    tray_update_flash_timer();
+ }
+ 
+ static LRESULT CALLBACK tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+@@ -1995,33 +2456,105 @@ static LRESULT CALLBACK tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+         const char *op = NULL;
+         unsigned i;
+         POINT pt;
++        if (wp == NOTIFY_TRAY_ID)
++        {
++            UINT ev = LOWORD(lp);
++            if (ev == NIN_BALLOONUSERCLICK || ev == WM_LBUTTONUP || ev == WM_RBUTTONUP)
++            {
++                unsigned id = notify_state.id;
++                notify_clear_icon();
++                notify_report_closed(id, 2);
++            }
++            else if (ev == NIN_BALLOONTIMEOUT)
++            {
++                unsigned id = notify_state.id;
++                notify_clear_icon();
++                notify_report_closed(id, 1);
++            }
++            else if (ev == NIN_BALLOONHIDE)
++                notify_clear_icon();
++            return 0;
++        }
+         GetCursorPos(&pt);
+         switch (LOWORD(lp))
+         {
++        case NIN_BALLOONUSERCLICK:
+         case WM_LBUTTONUP: op = "activate"; break;
+         case WM_MBUTTONUP: op = "secondary"; break;
+         case WM_RBUTTONUP: op = "context"; break;
+         }
+-        for (i = 0; op && i < MAX_TRAY; ++i)
++        for (i = 0; i < MAX_TRAY; ++i)
+             if (tray_icons[i].id == wp)
+             {
+-                char data[80];
+-                if (!strcmp(op, "context"))
++                UINT ev = LOWORD(lp);
++                if (ev == NIN_BALLOONTIMEOUT)
++                {
++                    unsigned id = tray_icons[i].notify_id;
++                    tray_stop_flash(&tray_icons[i]);
++                    notify_report_closed(id, 1);
++                    break;
++                }
++                if (!op) break;
++                if (tray_icons[i].notify_flashing)
++                {
++                    unsigned nid = tray_icons[i].notify_id;
++                    tray_stop_flash(&tray_icons[i]);
++                    if (nid) notify_report_closed(nid, 2);
++                }
+                 {
+-                    tray_icons[i].menu_pending = 1;
+-                    tray_icons[i].menu_point = pt;
++                    char data[80];
++                    if (!strcmp(op, "context"))
++                    {
++                        tray_icons[i].menu_pending = 1;
++                        tray_icons[i].menu_point = pt;
++                    }
++                    snprintf(data, sizeof(data), "%s %u %ld %ld\n", op, tray_icons[i].id, pt.x, pt.y);
++                    write_file_command(data, L"tray");
+                 }
+-                snprintf(data, sizeof(data), "%s %u %ld %ld\n", op, tray_icons[i].id, pt.x, pt.y);
+-                write_file_command(data, L"tray");
+                 break;
+             }
+         return 0;
+     }
++    if (msg == WM_TIMER && wp == NOTIFY_TIMER_ID)
++    {
++        unsigned id = notify_state.id;
++        notify_clear_icon();
++        notify_report_closed(id, 1);
++        return 0;
++    }
++    if (msg == WM_TIMER && wp == TRAY_FLASH_TIMER_ID)
++    {
++        unsigned i;
++        for (i = 0; i < MAX_TRAY; ++i)
++            if (tray_is_flashing(&tray_icons[i]))
++            {
++                tray_icons[i].flash_phase = !tray_icons[i].flash_phase;
++                tray_set_icon(tray_icons[i].id, tray_display_icon(&tray_icons[i]));
++            }
++        if (notify_state.added && blank_icon)
++        {
++            notify_state.flash_phase = !notify_state.flash_phase;
++            tray_set_icon(NOTIFY_TRAY_ID, notify_state.flash_phase ? blank_icon : notify_state.icon);
++        }
++        for (i = 0; i < MAX_CLIENTS; ++i)
++        {
++            struct client *c = &clients[i];
++            if (c->flash_ticks)
++                notify((--c->flash_ticks & 1) ? HSHELL_REDRAW : HSHELL_FLASH, c->hwnd);
++        }
++        tray_update_flash_timer();
++        return 0;
++    }
+     if (msg == taskbar_created && msg)
+     {
+         /* A restarted shell has an empty notification area. */
+         unsigned i;
+         for (i = 0; i < MAX_TRAY; ++i) tray_icons[i].added = 0;
++        KillTimer(tray_window, NOTIFY_TIMER_ID);
++        KillTimer(tray_window, TRAY_FLASH_TIMER_ID);
++        tray_flash_timer_on = FALSE;
++        notify_state.added = 0;
++        notify_state.id = 0;
+         dirty = TRUE;
+         return 0;
+     }
+@@ -2041,6 +2574,15 @@ static void tray_start(void)
+     if (!RegisterClassW(&cls)) return;
+     tray_window = CreateWindowExW(WS_EX_TOOLWINDOW, L"Win4WineTray", L"", WS_POPUP, 0, 0, 0, 0,
+                                   NULL, NULL, GetModuleHandleW(NULL), NULL);
++    {
++        int width = GetSystemMetrics(SM_CXSMICON), height = GetSystemMetrics(SM_CYSMICON);
++        BYTE and_mask[64 * 64 / 8];
++        BYTE xor_mask[64 * 64 * 4] = {0};
++        if (width <= 0 || width > 64) width = 16;
++        if (height <= 0 || height > 64) height = 16;
++        memset(and_mask, 0xff, sizeof(and_mask));
++        blank_icon = CreateIcon(GetModuleHandleW(NULL), width, height, 1, 32, and_mask, xor_mask);
++    }
+     /* The tray bridge renders the images at the notification area's icon size. */
+     swprintf(path, MAX_PATH + 32, L"%ls\\tray-size.tmp", directory);
+     snprintf(size, sizeof(size), "%d\n", GetSystemMetrics(SM_CXSMICON));
+@@ -3047,6 +3589,7 @@ int wmain(int argc, WCHAR **argv)
+     }
+     for (;;)
+     {
++        BOOL update_notification = files_changed;
+         if (files_changed)
+         {
+             files_changed = FALSE;
+@@ -3069,6 +3612,7 @@ int wmain(int argc, WCHAR **argv)
+             frame_geometry();
+             syncing = 0;
+         }
++        if (update_notification) notify_sync();
+         if (shell_layout_pending() != !!layout_timer)
+         {
+             if (layout_timer) { KillTimer(NULL, layout_timer); layout_timer = 0; }
+@@ -3089,6 +3633,8 @@ int wmain(int argc, WCHAR **argv)
+                     if (clients[i].small_icon) DestroyIcon(clients[i].small_icon);
+                 }
+                 for (i = 0; i < MAX_TRAY; ++i) if (tray_icons[i].id) tray_remove(&tray_icons[i]);
++                notify_clear_icon();
++                if (blank_icon) DestroyIcon(blank_icon);
+                 return 0;
+             }
+             if (msg.message == WM_HOTKEY && !msg.hwnd)
+@@ -3140,6 +3686,7 @@ int wmain(int argc, WCHAR **argv)
+                         !_wcsicmp(name, L"proxy.lock") || !_wcsicmp(name, L"ghosts.tsv")) {}
+                     else if (!_wcsicmp(name, L"hung.tsv")) hung_changed();
+                     else if (!_wcsicmp(name, L"geometry.tsv")) geometry_dirty = TRUE;
++                    else if (!_wcsicmp(name, L"notify.tsv")) files_changed = TRUE;
+                     else dirty = files_changed = TRUE;
+                     if (!note->NextEntryOffset) break;
+                     note = (FILE_NOTIFY_INFORMATION *)((char *)note + note->NextEntryOffset);
+diff --git a/bridge-wm/tray.c b/bridge-wm/tray.c
+index 0a2500e..52a3243 100644
+--- a/bridge-wm/tray.c
++++ b/bridge-wm/tray.c
+@@ -46,6 +46,32 @@
+ #define WATCHER "org.kde.StatusNotifierWatcher"
+ #define ITEM "org.kde.StatusNotifierItem"
+ #define MENU "com.canonical.dbusmenu"
++#define NOTIFICATIONS "org.freedesktop.Notifications"
++#define NOTIFICATIONS_PATH "/org/freedesktop/Notifications"
++static const char NOTIFICATIONS_XML[] =
++    "<node><interface name=\"org.freedesktop.Notifications\">"
++    "<method name=\"GetCapabilities\"><arg name=\"capabilities\" type=\"as\" direction=\"out\"/></method>"
++    "<method name=\"Notify\">"
++    "<arg name=\"app_name\" type=\"s\" direction=\"in\"/>"
++    "<arg name=\"replaces_id\" type=\"u\" direction=\"in\"/>"
++    "<arg name=\"app_icon\" type=\"s\" direction=\"in\"/>"
++    "<arg name=\"summary\" type=\"s\" direction=\"in\"/>"
++    "<arg name=\"body\" type=\"s\" direction=\"in\"/>"
++    "<arg name=\"actions\" type=\"as\" direction=\"in\"/>"
++    "<arg name=\"hints\" type=\"a{sv}\" direction=\"in\"/>"
++    "<arg name=\"expire_timeout\" type=\"i\" direction=\"in\"/>"
++    "<arg name=\"id\" type=\"u\" direction=\"out\"/>"
++    "</method>"
++    "<method name=\"CloseNotification\"><arg name=\"id\" type=\"u\" direction=\"in\"/></method>"
++    "<method name=\"GetServerInformation\">"
++    "<arg name=\"name\" type=\"s\" direction=\"out\"/>"
++    "<arg name=\"vendor\" type=\"s\" direction=\"out\"/>"
++    "<arg name=\"version\" type=\"s\" direction=\"out\"/>"
++    "<arg name=\"spec_version\" type=\"s\" direction=\"out\"/>"
++    "</method>"
++    "<signal name=\"NotificationClosed\"><arg name=\"id\" type=\"u\"/><arg name=\"reason\" type=\"u\"/></signal>"
++    "<signal name=\"ActionInvoked\"><arg name=\"id\" type=\"u\"/><arg name=\"action_key\" type=\"s\"/></signal>"
++    "</interface></node>";
+ static const char WATCHER_XML[] =
+     "<node><interface name=\"org.kde.StatusNotifierWatcher\">"
+     "<method name=\"RegisterStatusNotifierItem\"><arg name=\"service\" type=\"s\" direction=\"in\"/></method>"
+@@ -81,6 +107,7 @@ struct item
+     struct entry entry;
+     char *key, *name, *path;
+     unsigned serial, watch, subscription;
++    guint32 pid;
+     GVariant *props; /* a{sv} */
+     int menu_seq;
+     char *menu;
+@@ -102,7 +129,7 @@ static struct
+ {
+     char *ipc;
+     GHashTable *items; /* key: struct item */
+-    unsigned ids, serials;
++    unsigned ids, serials, notify_id, notify_seq;
+     GBytes *tsv;
+     GDBusConnection *bus;
+     GMainLoop *loop;
+@@ -174,13 +201,13 @@ static int icon_size(void)
+     return size;
+ }
+ 
+-/* ' '.join(text.split())[:127]: whitespace runs become one space, at most 127 characters. */
+-static char *one_line(const char *text)
++/* ' '.join(text.split())[:max_chars]: whitespace runs become one space. */
++static char *one_line_limit(const char *text, int max_chars)
+ {
+     GString *out = g_string_new(NULL);
+     char *valid = g_utf8_make_valid(text ? text : "", -1);
+     int count = 0, space = 0;
+-    for (const char *p = valid; *p && count < 127; p = g_utf8_next_char(p))
++    for (const char *p = valid; *p && count < max_chars; p = g_utf8_next_char(p))
+     {
+         gunichar c = g_utf8_get_char(p);
+         if (g_unichar_isspace(c) || c == 0x1c || c == 0x1d || c == 0x1e || c == 0x1f || c == 0x85)
+@@ -193,7 +220,7 @@ static char *one_line(const char *text)
+             g_string_append_c(out, ' ');
+             count++;
+             space = 0;
+-            if (count >= 127) break;
++            if (count >= max_chars) break;
+         }
+         g_string_append_unichar(out, c);
+         count++;
+@@ -202,6 +229,11 @@ static char *one_line(const char *text)
+     return g_string_free(out, FALSE);
+ }
+ 
++static char *one_line(const char *text)
++{
++    return one_line_limit(text, 127);
++}
++
+ /* dbusmenu marks access keys with _ (and __ for a literal _); Win32 uses &. */
+ static char *mnemonic(const char *label)
+ {
+@@ -763,6 +795,22 @@ static void item_event(struct item *item, int seq, int id)
+                            G_DBUS_CALL_FLAGS_NONE, 2000, NULL, ignore, NULL);
+ }
+ 
++static guint32 connection_pid(const char *name)
++{
++    GVariant *reply;
++    guint32 pid = 0;
++    if (!name || !*name) return 0;
++    reply = g_dbus_connection_call_sync(host.bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
++                                        "org.freedesktop.DBus", "GetConnectionUnixProcessID", g_variant_new("(s)", name),
++                                        G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 500, NULL, NULL);
++    if (reply)
++    {
++        g_variant_get(reply, "(u)", &pid);
++        g_variant_unref(reply);
++    }
++    return pid;
++}
++
+ static struct item *item_new(const char *key, const char *name, const char *path)
+ {
+     struct item *item = g_new0(struct item, 1);
+@@ -770,6 +818,7 @@ static struct item *item_new(const char *key, const char *name, const char *path
+     item->key = g_strdup(key);
+     item->name = g_strdup(name);
+     item->path = g_strdup(path);
++    item->pid = connection_pid(name);
+     item->serial = ++host.serials;
+     g_hash_table_insert(host.items, item->key, item);
+     item->watch = g_bus_watch_name_on_connection(host.bus, name, G_BUS_NAME_WATCHER_FLAGS_NONE, NULL, item_vanished,
+@@ -1552,6 +1601,217 @@ static GVariant *get_property(GDBusConnection *bus, const char *sender, const ch
+     return g_variant_new_int32(0);
+ }
+ 
++static void notify_emit_closed(guint32 id, guint32 reason)
++{
++    g_dbus_connection_emit_signal(host.bus, NULL, NOTIFICATIONS_PATH, NOTIFICATIONS, "NotificationClosed",
++                                  g_variant_new("(uu)", id, reason), NULL);
++}
++
++static void normalize_token(const char *src, char *dst, size_t size)
++{
++    size_t len = 0;
++    if (!src || !size)
++    {
++        if (size) dst[0] = 0;
++        return;
++    }
++    while (*src && len + 1 < size)
++    {
++        unsigned char c = (unsigned char)*src++;
++        if (c == '-' || c == '_' || c == '.' || isspace(c)) continue;
++        dst[len++] = (char)tolower(c);
++    }
++    dst[len] = 0;
++    if (len > 7 && !strcmp(dst + len - 7, "desktop")) dst[len - 7] = 0;
++}
++
++static int token_match_score(const char *a, const char *b)
++{
++    char na[128], nb[128];
++    size_t la, lb;
++    normalize_token(a, na, sizeof(na));
++    normalize_token(b, nb, sizeof(nb));
++    la = strlen(na);
++    lb = strlen(nb);
++    if (la < 2 || lb < 2) return 0;
++    if (!strcmp(na, nb)) return 2;
++    if (strstr(na, nb) || strstr(nb, na)) return 1;
++    return 0;
++}
++
++static unsigned find_notify_tray_id(const char *sender, guint32 sender_pid, const char *app_name, const char *desktop_entry,
++                                    const char *app_icon)
++{
++    const char *keys[3] = {desktop_entry, app_name, app_icon};
++    GHashTableIter iter;
++    gpointer value;
++    unsigned best_id = 0, pid_id = 0;
++    int best_score = 0, pid_score = -1;
++
++    g_hash_table_iter_init(&iter, host.items);
++    while (g_hash_table_iter_next(&iter, NULL, &value))
++    {
++        struct item *item = value;
++        const char *id_str, *title_str;
++        char *tip;
++        int score = 0;
++        if (!*entry_status(&item->entry)) continue;
++        if (sender && *sender && item->name && !strcmp(item->name, sender)) return item->entry.id;
++        id_str = prop_string(item, "Id", "");
++        title_str = prop_string(item, "Title", "");
++        tip = item_tooltip(item);
++        for (int k = 0; k < 3; k++)
++        {
++            if (!keys[k] || !*keys[k]) continue;
++            score = MAX(score, token_match_score(keys[k], id_str));
++            score = MAX(score, token_match_score(keys[k], title_str));
++            score = MAX(score, token_match_score(keys[k], tip));
++        }
++        g_free(tip);
++        if (score > best_score)
++        {
++            best_score = score;
++            best_id = item->entry.id;
++        }
++        /* Chromium-based clients can notify over a separate connection
++         * and expose a generic item ID. Use text to break ties in one PID. */
++        if (sender_pid && item->pid == sender_pid && score >= pid_score)
++        {
++            pid_id = score > pid_score ? item->entry.id : 0;
++            pid_score = score;
++        }
++    }
++    if (pid_id) return pid_id;
++    if (host.xembed && host.xembed->conn)
++    {
++        g_hash_table_iter_init(&iter, host.xembed->icons);
++        while (g_hash_table_iter_next(&iter, NULL, &value))
++        {
++            struct embedded *icon = value;
++            if (!*entry_status(&icon->entry)) continue;
++            for (int k = 0; k < 3; k++)
++            {
++                int s;
++                if (!keys[k] || !*keys[k]) continue;
++                if ((s = token_match_score(keys[k], icon->title)) > best_score)
++                {
++                    best_score = s;
++                    best_id = icon->entry.id;
++                }
++            }
++        }
++    }
++    return best_id;
++}
++
++static void notify_method_call(GDBusConnection *bus, const char *sender, const char *object_path,
++                               const char *interface_name, const char *method, GVariant *params,
++                               GDBusMethodInvocation *invocation, gpointer data)
++{
++    (void)bus, (void)object_path, (void)interface_name, (void)data;
++    if (!strcmp(method, "GetCapabilities"))
++    {
++        const char *const caps[] = {"body", NULL};
++        g_dbus_method_invocation_return_value(invocation, g_variant_new("(^as)", caps));
++        return;
++    }
++    if (!strcmp(method, "GetServerInformation"))
++    {
++        g_dbus_method_invocation_return_value(invocation,
++                                              g_variant_new("(ssss)", "win4wine", "win4wine", "1.0", "1.2"));
++        return;
++    }
++    if (!strcmp(method, "CloseNotification"))
++    {
++        guint32 id = 0;
++        g_variant_get(params, "(u)", &id);
++        if (id)
++        {
++            char *line = g_strdup_printf("%u\t%u\t-1\t0\t0\t0\t\t\t\n", ++host.notify_seq, id);
++            write_atomic("notify.tsv", line, strlen(line));
++            g_free(line);
++            notify_emit_closed(id, 3);
++        }
++        g_dbus_method_invocation_return_value(invocation, NULL);
++        return;
++    }
++    if (!strcmp(method, "Notify"))
++    {
++        const char *app_name = "", *app_icon = "", *summary = "", *body = "";
++        char *desktop_entry = NULL;
++        guint32 replaces_id = 0, id;
++        gint32 expire_timeout = -1;
++        GVariant *actions = NULL, *hints = NULL;
++        int urgency = 1, timeout;
++        unsigned tray_id;
++        char *clean_app, *clean_hint, *clean_summary, *clean_body;
++        const char *title = NULL, *text = NULL;
++        g_variant_get(params, "(&su&s&s&s@as@a{sv}i)",
++                      &app_name, &replaces_id, &app_icon, &summary, &body, &actions, &hints, &expire_timeout);
++        if (hints)
++        {
++            GVariant *u = g_variant_lookup_value(hints, "urgency", NULL);
++            if (u)
++            {
++                if (g_variant_is_of_type(u, G_VARIANT_TYPE_BYTE)) urgency = g_variant_get_byte(u);
++                else if (g_variant_is_of_type(u, G_VARIANT_TYPE_INT32)) urgency = g_variant_get_int32(u);
++                else if (g_variant_is_of_type(u, G_VARIANT_TYPE_UINT32)) urgency = (int)g_variant_get_uint32(u);
++                g_variant_unref(u);
++            }
++            g_variant_lookup(hints, "desktop-entry", "s", &desktop_entry);
++            g_variant_unref(hints);
++        }
++        if (actions) g_variant_unref(actions);
++        if (urgency < 0) urgency = 0;
++        if (urgency > 2) urgency = 2;
++        timeout = expire_timeout <= 0 ? 10000
++                  : (expire_timeout < 1000 ? 1000 : (expire_timeout > 30000 ? 30000 : expire_timeout));
++        if (replaces_id) id = replaces_id;
++        else
++        {
++            if (++host.notify_id == 0) host.notify_id = 1;
++            id = host.notify_id;
++        }
++        guint32 sender_pid = connection_pid(sender);
++        tray_id = find_notify_tray_id(sender, sender_pid, app_name, desktop_entry ? desktop_entry : "", app_icon);
++        clean_app = one_line_limit(app_name, 63);
++        clean_hint = one_line_limit((desktop_entry && *desktop_entry) ? desktop_entry : (*app_name ? app_name : app_icon), 63);
++        g_free(desktop_entry);
++        clean_summary = one_line_limit(summary, 63);
++        clean_body = one_line_limit(body, 255);
++        if (*clean_summary && *clean_body)
++        {
++            title = clean_summary;
++            text = clean_body;
++        }
++        else if (*clean_summary)
++        {
++            title = *clean_app ? clean_app : clean_summary;
++            text = clean_summary;
++        }
++        else if (*clean_body)
++        {
++            title = clean_app;
++            text = clean_body;
++        }
++        if (text && *text)
++        {
++            char *line = g_strdup_printf("%u\t%u\t%d\t%d\t%u\t%u\t%s\t%s\t%s\n",
++                                         ++host.notify_seq, id, urgency, timeout, tray_id, sender_pid,
++                                         clean_hint, title ? title : "", text);
++            write_atomic("notify.tsv", line, strlen(line));
++            g_free(line);
++        }
++        g_free(clean_app);
++        g_free(clean_hint);
++        g_free(clean_summary);
++        g_free(clean_body);
++        g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", id));
++        return;
++    }
++    g_dbus_method_invocation_return_error(invocation, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD, "%s", method);
++}
++
+ static void acquired(GDBusConnection *bus, const char *name, gpointer data)
+ {
+     (void)bus, (void)name, (void)data;
+@@ -1640,6 +1900,12 @@ static void commands(void)
+         if (count < 2 || !parse_int(words[1], &ident)) ok = 0;
+         for (int i = 2; ok && i < count; i++)
+             if (i < 4 ? !parse_int(words[i], &args[i - 2]) : !parse_int(words[i], &(int){0})) ok = 0;
++        if (ok && count == 3 && !strcmp(words[0], "notify-closed"))
++        {
++            notify_emit_closed((guint32)ident, (guint32)args[0]);
++            g_strfreev(words);
++            continue;
++        }
+         if (ok)
+         {
+             entries = shown();
+@@ -1716,9 +1982,10 @@ static void add_theme_dir(const char *data_dir)
+ int main(int argc, char **argv)
+ {
+     static const GDBusInterfaceVTable vtable = {method_call, get_property, NULL, {0}};
++    static const GDBusInterfaceVTable notify_vtable = {notify_method_call, NULL, NULL, {0}};
+     GError *error = NULL;
+-    GDBusNodeInfo *node;
+-    char *host_name, *tsv;
++    GDBusNodeInfo *node, *notify_node;
++    char *host_name, *tsv, *notify_tsv;
+     for (int i = 1; i < argc; i++)
+     {
+         if (!strcmp(argv[i], "--ipc") && i + 1 < argc) host.ipc = argv[++i];
+@@ -1756,6 +2023,16 @@ int main(int argc, char **argv)
+         return 1;
+     }
+     g_bus_own_name_on_connection(host.bus, WATCHER, G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, acquired, lost, NULL, NULL);
++    notify_node = g_dbus_node_info_new_for_xml(NOTIFICATIONS_XML, NULL);
++    if (g_dbus_connection_register_object(host.bus, NOTIFICATIONS_PATH, notify_node->interfaces[0], &notify_vtable,
++                                          NULL, NULL, &error))
++        g_bus_own_name_on_connection(host.bus, NOTIFICATIONS, G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE,
++                                     NULL, NULL, NULL, NULL);
++    else
++    {
++        fprintf(stderr, "notifications: %s\n", error->message);
++        g_clear_error(&error);
++    }
+     host_name = g_strdup_printf("org.kde.StatusNotifierHost-%d", (int)getpid());
+     g_bus_own_name_on_connection(host.bus, host_name, G_BUS_NAME_OWNER_FLAGS_NONE, NULL, NULL, NULL, NULL);
+     g_free(host_name);
+@@ -1773,6 +2050,10 @@ int main(int argc, char **argv)
+     tsv = ipc_path("tray.tsv");
+     unlink(tsv);
+     g_free(tsv);
++    notify_tsv = ipc_path("notify.tsv");
++    unlink(notify_tsv);
++    g_free(notify_tsv);
++    g_dbus_node_info_unref(notify_node);
+     g_dbus_node_info_unref(node);
+     return 0;
+ }
+diff --git a/bridge-wm/wm.c b/bridge-wm/wm.c
+index abf9f01..26ecf8e 100644
+--- a/bridge-wm/wm.c
++++ b/bridge-wm/wm.c
+@@ -117,6 +117,7 @@ struct client
+     int has_extents, extents[4]; /* left, right, top, bottom */
+     uint32_t hwnd;
+     char *title, *wm_class;
++    uint32_t pid;
+     xcb_window_t owner;
+     /* Rectangles follow_frame and follow_native applied */
+     int followed_set, followed_count, followed[FOLLOWED][4];
+@@ -139,7 +140,7 @@ struct client
+     X_(_NET_CLIENT_LIST_STACKING) X_(_NET_ACTIVE_WINDOW) X_(_NET_WORKAREA) X_(_NET_NUMBER_OF_DESKTOPS) \
+     X_(_NET_CURRENT_DESKTOP) X_(_NET_WM_STATE) X_(_NET_WM_STATE_HIDDEN) X_(_NET_WM_STATE_MAXIMIZED_VERT) \
+     X_(_NET_WM_STATE_MAXIMIZED_HORZ) X_(_NET_WM_STATE_ABOVE) X_(_NET_WM_STATE_FULLSCREEN) X_(_NET_WM_WINDOW_TYPE) \
+-    X_(_NET_WM_WINDOW_TYPE_DESKTOP) X_(_NET_WM_WINDOW_TYPE_DOCK) X_(_NET_WM_ICON) X_(_NET_FRAME_EXTENTS) \
++    X_(_NET_WM_WINDOW_TYPE_DESKTOP) X_(_NET_WM_WINDOW_TYPE_DOCK) X_(_NET_WM_PID) X_(_NET_WM_ICON) X_(_NET_FRAME_EXTENTS) \
+     X_(_NET_CLOSE_WINDOW) X_(_NET_WM_STRUT) X_(_NET_WM_STRUT_PARTIAL) X_(_WIN4WINE_CLASS) X_(_WIN4WINE_HWND) \
+     X_(WM_STATE) X_(WM_PROTOCOLS) X_(WM_TAKE_FOCUS) X_(WM_DELETE_WINDOW) X_(WM_CHANGE_STATE) \
+     X_(_XSETTINGS_SETTINGS) X_(MANAGER) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK) X_(_NET_WM_USER_TIME)
+@@ -813,6 +814,13 @@ static void refresh(struct client *c, xcb_atom_t atom)
+         free(c->title);
+         c->title = title ? title : strdup("");
+     }
++    if (!atom || atom == A._NET_WM_PID)
++    {
++        r = get_property(c->id, A._NET_WM_PID, XCB_ATOM_CARDINAL, 1);
++        c->pid = r && r->format == 32 && xcb_get_property_value_length(r) == 4 ?
++                 *(uint32_t *)xcb_get_property_value(r) : 0;
++        free(r);
++    }
+     if (!atom || atom == XCB_ATOM_WM_CLASS)
+     {
+         /* The application's class: Windows 7's taskbar groups a Linux
+@@ -1592,7 +1600,9 @@ static void focus(xcb_window_t w)
+     if (is_frame(w))
+     {
+         struct client *native = find_client(frame_native(w));
+-        if (!native) return;
++        /* Wine can ask for focus before the proxy has handled SC_RESTORE.
++         * Only the proxy's explicit activation of the client restores it. */
++        if (!native || (native->hidden && !getenv("WIN4WINE_SHELL"))) return;
+         w = native->id;
+     }
+     struct client *c = covered_by(w);
+@@ -2951,7 +2961,7 @@ static void snapshot(void)
+             c->icon_dirty = 0;
+         }
+         text_printf(&lines, "%x\t%d\t%d\t%s\n", c->id, c->hidden, c->id == active && c->id == focused_id, c->title);
+-        text_printf(&classes, "%x\t%s\n", c->id, c->wm_class);
++        text_printf(&classes, "%x\t%u\t%s\n", c->id, c->pid, c->wm_class);
+     }
+     if (!same_text(classes.data, previous_classes))
+     {

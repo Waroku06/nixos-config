@@ -1,5 +1,5 @@
 diff --git a/dlls/user32/nonclient.c b/dlls/user32/nonclient.c
-index 9b10538..a14e6ff 100644
+index e2b16c1..ea7d6f7 100644
 --- a/dlls/user32/nonclient.c
 +++ b/dlls/user32/nonclient.c
 @@ -68,6 +68,155 @@ BOOL WINAPI DrawCaptionTempA (HWND hwnd, HDC hdc, const RECT *rect, HFONT hFont,
@@ -158,7 +158,7 @@ index 9b10538..a14e6ff 100644
  /* The caption's rectangle in a window rectangle. */
  static RECT caption_rect( const RECT *window )
  {
-@@ -78,23 +227,20 @@ static RECT caption_rect( const RECT *window )
+@@ -78,24 +227,21 @@ static RECT caption_rect( const RECT *window )
  
  /* Where XP's caption animation starts and ends for a minimize, maximize or
   * restore of HWND, in the XP shell's session: its caption and its place on the
@@ -173,7 +173,8 @@ index 9b10538..a14e6ff 100644
      DWORD style = GetWindowLongW( hwnd, GWL_STYLE );
  
 +    if (command != SC_MINIMIZE && command != SC_MAXIMIZE && command != SC_RESTORE) return FALSE;
-     if (win4wine_shell() != WIN4WINE_SHELL_XP || (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION ||
+     if ((win4wine_shell() != WIN4WINE_SHELL_XP && win4wine_shell() != WIN4WINE_SHELL_WIN2K) ||
+         (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION ||
          !(style & WS_VISIBLE) || !GetWindowRect( hwnd, &window ) || !NtUserGetWindowPlacement( hwnd, &placement ))
          return FALSE;
 -    if (!(tray = FindWindowW( L"Shell_TrayWnd", NULL )) ||
@@ -188,7 +189,7 @@ index 9b10538..a14e6ff 100644
      InflateRect( &work, GetSystemMetrics( SM_CXFRAME ), GetSystemMetrics( SM_CYFRAME ) );
      OffsetRect( &placement.rcNormalPosition, work.left + GetSystemMetrics( SM_CXFRAME ),
 diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c
-index 6d20be7..882654f 100644
+index 4810269..b3d730b 100644
 --- a/dlls/user32/uitools.c
 +++ b/dlls/user32/uitools.c
 @@ -27,7 +27,6 @@
@@ -199,7 +200,7 @@ index 6d20be7..882654f 100644
  #include "controls.h"
  #include "wine/debug.h"
  #include "wine/win4wine.h"
-@@ -1595,35 +1594,28 @@ static LRESULT CALLBACK animation_proc( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+@@ -1597,35 +1596,28 @@ static LRESULT CALLBACK animation_proc( HWND hwnd, UINT msg, WPARAM wparam, LPAR
      return DefWindowProcW( hwnd, msg, wparam, lparam );
  }
  
@@ -249,7 +250,7 @@ index 6d20be7..882654f 100644
      {
          TRIVERTEX vertices[2] = {{0, 0}, {client.right, client.bottom}};
          GRADIENT_RECT gradient = {0, 1};
-@@ -1631,18 +1623,21 @@ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
+@@ -1633,18 +1625,21 @@ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
          vertices[0].Red = GetRValue( left ) << 8; vertices[0].Green = GetGValue( left ) << 8;
          vertices[0].Blue = GetBValue( left ) << 8; vertices[1].Red = GetRValue( right ) << 8;
          vertices[1].Green = GetGValue( right ) << 8; vertices[1].Blue = GetBValue( right ) << 8;
@@ -277,7 +278,7 @@ index 6d20be7..882654f 100644
          SystemParametersInfoW( SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0 ) &&
          (font = CreateFontIndirectW( &metrics.lfCaptionFont )))
      {
-@@ -1653,47 +1648,95 @@ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
+@@ -1655,48 +1650,96 @@ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
          SelectObject( dc, old_font );
          DeleteObject( font );
      }
@@ -322,7 +323,8 @@ index 6d20be7..882654f 100644
 +    TRACE("(%p,%d,%s,%s)\n", hwnd, idAni, wine_dbgstr_rect(lprcFrom), wine_dbgstr_rect(lprcTo) );
      /* The caption animation of XP's minimize, maximize and restore, for the
       * XP shell's session; Wine has none otherwise. */
-     if (win4wine_shell() != WIN4WINE_SHELL_XP || idAni != IDANI_CAPTION || !lprcFrom || !lprcTo) return TRUE;
+     if ((win4wine_shell() != WIN4WINE_SHELL_XP && win4wine_shell() != WIN4WINE_SHELL_WIN2K) ||
+         idAni != IDANI_CAPTION || !lprcFrom || !lprcTo) return TRUE;
      if (!SystemParametersInfoW( SPI_GETANIMATION, sizeof(info), &info, 0 ) || !info.iMinAnimate) return TRUE;
 +    if (IsRectEmpty( lprcFrom ) || IsRectEmpty( lprcTo )) return TRUE;
 +    maximized = IsZoomed( hwnd ) || GetPropW( hwnd, L"Win4WineMaximized" ) ||
@@ -384,10 +386,10 @@ index 6d20be7..882654f 100644
  }
  
 diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
-index 9e5504c..ccf2b5a 100644
+index 8ce6af1..e2885cc 100644
 --- a/dlls/user32/user32.spec
 +++ b/dlls/user32/user32.spec
-@@ -1135,7 +1135,7 @@
+@@ -1136,7 +1136,7 @@
  @ stub ShowStartGlass
  # @ stub ShowSystemCursor
  @ stdcall ShowWindow(long long) NtUserShowWindow
@@ -396,14 +398,14 @@ index 9e5504c..ccf2b5a 100644
  @ stdcall ShutdownBlockReasonCreate(long wstr)
  @ stdcall ShutdownBlockReasonDestroy(long)
  # @ stub ShutdownBlockReasonQuery
-@@ -1231,3 +1231,5 @@
+@@ -1232,3 +1232,5 @@
  @ varargs wsprintfW(wstr wstr)
  @ stdcall wvsprintfA(ptr str ptr)
  @ stdcall wvsprintfW(ptr wstr ptr)
 +
 +@ stdcall Win4WineTaskbarRect(ptr ptr)
 diff --git a/dlls/user32/win.c b/dlls/user32/win.c
-index bd04574..22aea96 100644
+index bd04574..34cef00 100644
 --- a/dlls/user32/win.c
 +++ b/dlls/user32/win.c
 @@ -689,6 +689,25 @@ UINT WINAPI GetDpiForWindow( HWND hwnd )
@@ -432,32 +434,36 @@ index bd04574..22aea96 100644
  /***********************************************************************
   *           SwitchToThisWindow (USER32.@)
   */
-@@ -700,7 +719,10 @@ void WINAPI SwitchToThisWindow( HWND hwnd, BOOL alt_tab )
+@@ -700,7 +719,11 @@ void WINAPI SwitchToThisWindow( HWND hwnd, BOOL alt_tab )
  
      if (!win4wine_external_shell() || !thread || thread == GetCurrentThreadId())
      {
 -        if (IsIconic( hwnd )) NtUserShowWindow( hwnd, SW_RESTORE );
 +        if (IsIconic( hwnd ))
 +        {
-+            if (!xp_post_restore( hwnd )) NtUserShowWindow( hwnd, SW_RESTORE );
++            if (xp_post_restore( hwnd )) return;
++            NtUserShowWindow( hwnd, SW_RESTORE );
 +        }
          else BringWindowToTop( hwnd );
          if (win4wine_external_shell())
          {
-@@ -716,7 +738,10 @@ void WINAPI SwitchToThisWindow( HWND hwnd, BOOL alt_tab )
+@@ -716,7 +739,13 @@ void WINAPI SwitchToThisWindow( HWND hwnd, BOOL alt_tab )
       * proxy raise the window of a thread that does not answer soon. */
      if (!SendMessageTimeoutW( hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 200, &result ))
          helper = FindWindowW( L"Win4WineHungWindows", NULL );
 -    if (IsIconic( hwnd )) NtUserShowWindowAsync( hwnd, SW_RESTORE );
 +    if (IsIconic( hwnd ))
 +    {
-+        if (helper || !xp_post_restore( hwnd )) NtUserShowWindowAsync( hwnd, SW_RESTORE );
++        /* SC_RESTORE activates after the caption animation. An earlier foreground
++         * request can unminimize the X window while its Win32 peer is still iconic. */
++        if (!helper && xp_post_restore( hwnd )) return;
++        NtUserShowWindowAsync( hwnd, SW_RESTORE );
 +    }
      else NtUserSetWindowPos( hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS );
      /* Also makes it the foreground window; an external shell's taskbar
       * (ReactOS's) switches tasks with this alone. Switching with Alt+Tab is the
 diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
-index 4084b80..8dc73d2 100644
+index 2d0237c..40e9c08 100644
 --- a/dlls/uxtheme/uxtheme.spec
 +++ b/dlls/uxtheme/uxtheme.spec
 @@ -126,6 +126,7 @@
@@ -469,7 +475,7 @@ index 4084b80..8dc73d2 100644
  @ stdcall Win4WineNcHitTest(ptr long long)
  @ stdcall Win4WineMenuTheme(long ptr ptr long long ptr ptr)
 diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
-index 7d9539c..c85f7ef 100644
+index d9ac1b0..ee87067 100644
 --- a/dlls/uxtheme/window.c
 +++ b/dlls/uxtheme/window.c
 @@ -31,6 +31,7 @@
@@ -525,10 +531,10 @@ index 7d9539c..c85f7ef 100644
 -    caption->bottom = frame_width(style, TRUE)
 -        + GetSystemMetrics(SM_CYCAPTION) - 1;
 +    SetRect(caption, 0, 0, right, frame_width(style, TRUE) + GetSystemMetrics(SM_CYCAPTION) - 1);
-     if (SUCCEEDED(GetThemePartSize(theme, NULL, WP_CAPTION, CS_ACTIVE, NULL, TS_TRUE, &image)))
-         caption->bottom = min(caption->bottom, MulDiv(image.cy, dpi, 96));
-     /* The buttons are square, 4px less than SM_CYSIZE: the assets' 21x21 at
-@@ -375,7 +371,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+     /* XP's caption is SM_CYCAPTION high also when the style's image is lower,
+      * and its buttons are two pixels below the frame: Luna's 29 rows with
+      * Large Fonts (SM_CYCAPTION 30) on the reference XP machine. */
+@@ -379,7 +375,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
          width = height = GetSystemMetrics(SM_CYSIZE) - 4;
          if (MSSTYLES_ActiveThemeFormat4()) width = GetSystemMetrics(SM_CXSIZE) - 4;
      }
@@ -537,7 +543,7 @@ index 7d9539c..c85f7ef 100644
      buttons[0].left = buttons[0].right - width;
      buttons[0].bottom = caption->bottom - padding;
      buttons[0].top = buttons[0].bottom - height;
-@@ -386,6 +382,76 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+@@ -390,6 +386,76 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
      }
  }
  
@@ -614,7 +620,7 @@ index 7d9539c..c85f7ef 100644
  LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original)
  {
      DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
-@@ -590,41 +656,11 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -614,41 +680,11 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
      if (style & WS_SYSMENU)
      {
          POINT cursor;
@@ -721,10 +727,10 @@ index 63fcbdc..ccaf526 100644
          surface->gc = XCreateGC( gdi_display, window, 0, NULL );
          XSetSubwindowMode( gdi_display, surface->gc, IncludeInferiors );
 diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
-index 99bc2d1..66efd1b 100644
+index 9d9ac61..59351d5 100644
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
-@@ -2213,6 +2213,8 @@ void window_wm_state_notify( struct x11drv_win_data *data, unsigned long serial,
+@@ -2244,6 +2244,8 @@ void window_wm_state_notify( struct x11drv_win_data *data, unsigned long serial,
      expected = *expect_serial ? wine_dbg_sprintf( ", expected %#x/%lu", *pending, *expect_serial ) : "";
      /* ignore Metacity/Mutter transient NormalState during WithdrawnState <-> IconicState transitions */
      if (value == NormalState && *current + *pending == IconicState) reason = "transient ";

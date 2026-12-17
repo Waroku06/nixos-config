@@ -37,7 +37,13 @@
           wechat
           obsidian
           libreoffice
-          wpsoffice-cn
+          # WPS 诊断工具的桌面文件没有 /usr/bin/ 前缀。
+          (wpsoffice-cn.overrideAttrs (old: {
+            installPhase = builtins.replaceStrings
+              [ "--replace-fail /usr/bin/" ]
+              [ "--replace-quiet /usr/bin/" ]
+              old.installPhase;
+          }))
           google-chrome
         ];
         programs.yazi = {
