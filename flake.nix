@@ -3,23 +3,15 @@
 {
   outputs = inputs: inputs.flake-parts.lib.mkFlake { inherit inputs; } (inputs.import-tree ./modules);
 
-  nixConfig = {
-    accept-flake-config = true;
-    auto-optimise-store = true;
-    extra-substituters = [
-      "https://prismlauncher.cachix.org"
-      "https://ryoppippi.cachix.org"
-    ];
-    extra-trusted-public-keys = [
-      "prismlauncher.cachix.org-1:9/n/FGyABA2jLUVfY+DEp4hKds/rwO+SCOtbOkDzd+c="
-      "ryoppippi.cachix.org-1:b2LbtWNvJeL/qb1B6TYOMK+apaCps4SCbzlPRfSQIms="
-    ];
-    lazy-trees = true;
-    use-xdg-base-directories = true;
-  };
-
   inputs = {
-    codex-cli-nix.url = "github:sadjow/codex-cli-nix";
+    antigravity = {
+      url = "github:Hy4ri/antigravity-flake";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    codex-cli-nix = {
+      url = "github:sadjow/codex-cli-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     codex-desktop-linux = {
       url = "github:ilysenko/codex-desktop-linux";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -39,11 +31,26 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     import-tree.url = "github:denful/import-tree";
-    linuxqq-wayland-fix.url = "github:SHORiN-KiWATA/linuxqq-wayland-fix";
-    llm-agents.url = "github:numtide/llm-agents.nix";
-    nix-alien.url = "github:thiagokokada/nix-alien";
-    nix-claude-code.url = "github:ryoppippi/nix-claude-code";
-    nixos-hardware.url = "github:NixOS/nixos-hardware/master";
+    linuxqq-wayland-fix = {
+      url = "github:SHORiN-KiWATA/linuxqq-wayland-fix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    llm-agents = {
+      url = "github:numtide/llm-agents.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    nix-alien = {
+      url = "github:thiagokokada/nix-alien";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    nix-claude-code = {
+      url = "github:ryoppippi/nix-claude-code";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    nixos-hardware = {
+      url = "github:NixOS/nixos-hardware/master";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
     nixpkgs-pkun.url = "github:nixos/nixpkgs/nixpkgs-unstable";
     nixpkgs-small.url = "github:nixos/nixpkgs/nixos-unstable-small";
@@ -68,9 +75,14 @@
       };
     };
     preservation.url = "github:nix-community/preservation";
-    prismlauncher.url = "github:PrismLauncher/PrismLauncher";
-    rikka.url = "github:project-rikka/packages";
-    xiongchenyu6.url = "github:xiongchenyu6/nur-packages";
-    xp3-brute.url = "github:Waroku06/xp3-brute";
+    rikka.url = "github:project-rikka/rikka";
+    xiongchenyu6 = {
+      url = "github:xiongchenyu6/nur-packages";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    xp3-brute = {
+      url = "github:Waroku06/xp3-brute";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 }

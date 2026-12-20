@@ -16,10 +16,6 @@ in
   den.schema.host.includes = [ <den/user-aspects> ];
   flake-file = {
     nixConfig = {
-      lazy-trees = true;
-      accept-flake-config = true;
-      auto-optimise-store = true;
-      use-xdg-base-directories = true;
 #       show-trace = true;
       /* too slow...
       extra-substituters = [

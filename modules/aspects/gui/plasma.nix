@@ -20,6 +20,14 @@ in
       { config, pkgs, ... }:
       let
         profileBin = "${config.home.profileDirectory}/bin";
+        fuzzelClipboard = pkgs.writeShellScript "fuzzel-clipboard" ''
+          set -eo pipefail
+          selection=$(${pkgs.cliphist}/bin/cliphist list |
+            ${pkgs.fuzzel}/bin/fuzzel --layer=top --dpi-aware=no --dmenu --only-match --no-run-if-empty \
+              --with-nth=2.. --prompt '剪贴板历史 › ') || exit 0
+          [[ -n $selection ]] || exit 0
+          printf '%s\n' "$selection" | ${pkgs.cliphist}/bin/cliphist decode | ${pkgs.wl-clipboard}/bin/wl-copy
+        '';
       in
       {
         imports = [ inputs.plasma-manager.homeModules.plasma-manager ];
@@ -35,6 +43,17 @@ in
           settings.OnlyShowIn = "KDE;";
         };
 
+        services.cliphist = {
+          enable = true;
+          allowImages = true;
+        };
+        xdg.desktopEntries.fuzzel-clipboard = {
+          name = "Fuzzel 剪贴板历史";
+          exec = "${fuzzelClipboard}";
+          icon = "edit-paste";
+          settings.OnlyShowIn = "KDE;";
+        };
+
         xdg.dataFile."kglobalaccel/org.flameshot.Flameshot.desktop".source =
           "${pkgs.flameshot}/share/applications/org.flameshot.Flameshot.desktop";
 
@@ -45,6 +64,7 @@ in
             "services/kitty.desktop"._launch = "Ctrl+Alt+T";
             "services/org.kde.konsole.desktop"._launch = [ ];
             "services/fuzzel.desktop"._launch = "Ctrl+Alt+P";
+            "services/fuzzel-clipboard.desktop"._launch = "Ctrl+Alt+V";
             # 释放 QQ 通过全局快捷键 portal 注册的 Ctrl+Alt+P。
             linuxqq-wayland-fix."510364A0B53559D18B4364E3C0201275-Ctrl+Alt+P" = [ ];
             "services/org.flameshot.Flameshot.desktop".Capture = [

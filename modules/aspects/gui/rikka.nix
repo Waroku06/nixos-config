@@ -1,6 +1,6 @@
 { inputs, ... }: {
   # 不要设置 rikka.inputs.nixpkgs.follows，否则 Rikka 预编译的二进制会被重新链接而损坏
-  flake-file.inputs.rikka.url = "github:project-rikka/packages";
+  flake-file.inputs.rikka.url = "github:project-rikka/rikka";
 
   # Rikka Wayland 合成器 / 桌面
   # 登录方式：沿用 plasma-login-manager，在登录界面选择 Rikka 会话（因此不设置 rikka.autologin.user）

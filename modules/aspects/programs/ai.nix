@@ -11,12 +11,7 @@
       llm-agents.url = "github:numtide/llm-agents.nix";
       xiongchenyu6.url = "github:xiongchenyu6/nur-packages";
       nix-claude-code.url = "github:ryoppippi/nix-claude-code";
-    };
-    nixConfig = {
-      extra-substituters = [ "https://ryoppippi.cachix.org" ];
-      extra-trusted-public-keys = [
-        "ryoppippi.cachix.org-1:b2LbtWNvJeL/qb1B6TYOMK+apaCps4SCbzlPRfSQIms="
-      ];
+      antigravity.url = "github:Hy4ri/antigravity-flake";
     };
   };
   den.ful.programs.ai.homeManager = { config, lib, osConfig, pkgs, ... }: {
@@ -55,7 +50,8 @@
       inputs.xiongchenyu6.packages.${pkgs.stdenv.hostPlatform.system}.cc-switch
       inputs.codex-cli-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
       pkgs.claude-code
-      inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.gemini-cli
+      inputs.antigravity.packages.${pkgs.stdenv.hostPlatform.system}.antigravity
+      inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.antigravity-cli
       inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.opencode2
     ];
   };

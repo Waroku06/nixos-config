@@ -7,6 +7,23 @@ let
   };
 in
 {
+  den.ful.gui.xp.homeManager.nixpkgs.overlays = [
+    (_final: prev: {
+      prismlauncher = prev.symlinkJoin {
+        name = "prismlauncher-xp-wayland";
+        paths = [ prev.prismlauncher ];
+        nativeBuildInputs = [ prev.makeWrapper ];
+        postBuild = ''
+          wrapProgram "$out/bin/prismlauncher" --run '
+            if [[ "''${XDG_CURRENT_DESKTOP:-}" == XP-Shell && "''${XDG_SESSION_TYPE:-}" == wayland && -n "''${WAYLAND_DISPLAY:-}" ]]; then
+              export SDL_VIDEO_DRIVER="''${SDL_VIDEO_DRIVER:-wayland}"
+            fi
+          '
+        '';
+      };
+    })
+  ];
+
   den.ful.gui.xp.nixos =
     { pkgs, ... }:
     let
